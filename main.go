@@ -192,6 +192,9 @@ func accessToken(r rcloneRemote) (string, error) {
 }
 
 func driveAccount() account {
+	if os.Getenv("SYNC_NO_ACCOUNT") != "" {
+		return account{}
+	}
 	accMu.Lock()
 	defer accMu.Unlock()
 	if time.Since(accAt) < 10*time.Minute && accCache.Email != "" {
@@ -245,6 +248,57 @@ func driveAccount() account {
 	}
 	accCache, accAt = acc, time.Now()
 	return acc
+}
+
+
+// panelWindow returns the address and pid of the floating panel window.
+func panelWindow() (string, int) {
+	out, err := exec.Command("hyprctl", "clients", "-j").Output()
+	if err != nil {
+		return "", 0
+	}
+	var wins []struct {
+		Address string `json:"address"`
+		Title   string `json:"title"`
+		PID     int    `json:"pid"`
+	}
+	if json.Unmarshal(out, &wins) != nil {
+		return "", 0
+	}
+	for _, w := range wins {
+		if strings.Contains(strings.ToLower(w.Title), "rclone") {
+			return w.Address, w.PID
+		}
+	}
+	return "", 0
+}
+
+// closePanel closes the panel, escalating when the renderer is unresponsive.
+func closePanel() error {
+	addr, pid := panelWindow()
+	if addr == "" {
+		return fmt.Errorf("panel window not found")
+	}
+	_ = exec.Command("hyprctl", "dispatch", "closewindow", "address:"+addr).Run()
+	for i := 0; i < 15; i++ {
+		time.Sleep(100 * time.Millisecond)
+		if a, _ := panelWindow(); a == "" {
+			return nil
+		}
+	}
+	if pid > 0 {
+		_ = syscall.Kill(pid, syscall.SIGTERM)
+		time.Sleep(1 * time.Second)
+		if a, _ := panelWindow(); a == "" {
+			return nil
+		}
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		time.Sleep(500 * time.Millisecond)
+	}
+	if a, _ := panelWindow(); a == "" {
+		return nil
+	}
+	return fmt.Errorf("panel window is not responding")
 }
 
 func buildStatus() status {
@@ -337,24 +391,11 @@ func act(action string) error {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		return cmd.Start()
 	case "close":
-		out, err := exec.Command("hyprctl", "clients", "-j").Output()
-		if err != nil {
-			return err
-		}
-		var wins []struct {
-			Address string `json:"address"`
-			Title   string `json:"title"`
-		}
-		if err := json.Unmarshal(out, &wins); err != nil {
-			return err
-		}
-		for _, w := range wins {
-			if strings.Contains(w.Title, "SWAL") {
-				return exec.Command("hyprctl", "dispatch", "closewindow", "address:"+w.Address).Run()
-			}
-		}
-		return fmt.Errorf("panel window not found")
+		return closePanel()
 	case "pause", "resume":
+		if os.Getenv("SYNC_ROOT") == "" {
+			return fmt.Errorf("SYNC_ROOT not set: refusing to signal an arbitrary rclone process")
+		}
 		pid := rcloneSyncPID()
 		if pid == 0 {
 			return fmt.Errorf("no sync running")
@@ -368,35 +409,8 @@ func act(action string) error {
 	return fmt.Errorf("unknown action %q", action)
 }
 
-func main() {
-	args := os.Args[1:]
-	if len(args) > 0 {
-		switch args[0] {
-		case "mcp", "--mcp":
-			os.Exit(runMCP())
-		case "serve":
-			// fall through to the web server
-		case "status":
-			cliStatus(len(args) > 1 && args[1] == "--json")
-			return
-		case "folders":
-			cliFolders()
-			return
-		case "folder":
-			if len(args) < 2 {
-				fmt.Fprintln(os.Stderr, "usage: rclone-mirror-dashboard folder <name>")
-				os.Exit(2)
-			}
-			cliFolder(args[1])
-			return
-		case "refresh", "sync", "pause", "resume", "close":
-			cliAction(args[0])
-			return
-		default:
-			usage()
-			return
-		}
-	}
+
+func newMux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "application/json")
@@ -421,7 +435,39 @@ func main() {
 	})
 	sub, _ := fs.Sub(distFS, "dist")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
+	return mux
+}
 
+func main() {
+	args := os.Args[1:]
+	if len(args) > 0 {
+		switch args[0] {
+		case "mcp", "--mcp":
+			os.Exit(runMCP(os.Stdin, os.Stdout))
+		case "serve":
+			// fall through to the web server
+		case "status":
+			cliStatus(len(args) > 1 && args[1] == "--json")
+			return
+		case "folders":
+			cliFolders()
+			return
+		case "folder":
+			if len(args) < 2 {
+				fmt.Fprintln(os.Stderr, "usage: rclone-mirror-dashboard folder <name>")
+				os.Exit(2)
+			}
+			cliFolder(args[1])
+			return
+		case "refresh", "sync", "pause", "resume", "close":
+			cliAction(args[0])
+			return
+		default:
+			usage()
+			return
+		}
+	}
+	mux := newMux()
 	addr := "127.0.0.1:8788"
 	if v := os.Getenv("SYNC_DASH_ADDR"); v != "" {
 		addr = v

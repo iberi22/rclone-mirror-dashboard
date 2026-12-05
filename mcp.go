@@ -179,10 +179,10 @@ func mcpCall(name string, args json.RawMessage) (any, error) {
 	return nil, fmt.Errorf("unknown tool %q", name)
 }
 
-func runMCP() int {
-	in := bufio.NewScanner(os.Stdin)
+func runMCP(r io.Reader, w io.Writer) int {
+	in := bufio.NewScanner(r)
 	in.Buffer(make([]byte, 0, 1<<20), 8<<20)
-	out := json.NewEncoder(os.Stdout)
+	out := json.NewEncoder(w)
 	reply := func(id json.RawMessage, result any, e *rpcError) {
 		_ = out.Encode(rpcResponse{JSONRPC: "2.0", ID: id, Result: result, Error: e})
 	}
