@@ -192,7 +192,7 @@ Put them in the systemd unit (`Environment=...`) or export them.
   Cached 15 min; the panel shows the cache timestamp.
 - **Pause/Resume**: `SIGSTOP`/`SIGCONT` on the running `rclone sync` process.
 - **Sync**: starts `SYNC_SCRIPT` detached.
-- **Close panel**: closes the floating window; the bar reopens it.
+- **Close panel**: × in the panel, `rclone-mirror-dashboard close`, or middle-click the Waybar widget (works with a frozen renderer: closewindow → SIGTERM → SIGKILL). The bar reopens it.
 
 Numbers: overall = Σmin(remote, local) / Σlocal. Remote bytes above local are
 shown as `+extra in Drive` (stale files pending deletion) and never count as

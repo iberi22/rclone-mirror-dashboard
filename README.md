@@ -164,8 +164,14 @@ OpenCode (`~/.config/opencode/opencode.json`):
 
 ## Close / reopen
 
-The panel header has an **×** button (closes the window). The Waybar widget
-reopens it (`rclone-mirror-toggle`), preserving size, position and pinning.
+- **×** in the panel header, or `rclone-mirror-dashboard close`.
+- **Middle-click the Waybar widget** = close (works even if the page is frozen;
+  it does not depend on the renderer).
+- The Waybar widget reopens it (`rclone-mirror-toggle`), preserving size,
+  position and pinning.
+
+Closing escalates: `hyprctl closewindow` → `SIGTERM` → `SIGKILL`, so an
+unresponsive Chrome renderer (Wayland/GPU freeze) never traps the panel.
 
 ## Roadmap
 

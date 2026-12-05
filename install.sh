@@ -110,6 +110,7 @@ Waybar module (inside the bar object):
     "tooltip": true,
     "format": "{}",
     "on-click": "$HOME/.local/bin/rclone-mirror-toggle",
+    "on-click-middle": "$BIN close",
     "on-click-right": "$HOME/.local/bin/rclone-mirror-pct --refresh"
   }
 
