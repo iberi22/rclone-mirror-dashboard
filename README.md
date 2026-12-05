@@ -112,6 +112,20 @@ a filter file (if used) are required; the folder list lives in
   files (pending deletion) never count as progress.
 - **Port in use**: set `SYNC_DASH_ADDR=127.0.0.1:8789` in the unit.
 
+## Connect a Google account (one button)
+
+Settings → **rclone accounts** → type a name → **Connect Google**:
+
+1. The server runs `rclone authorize drive` (reusing your existing OAuth
+   client when present) and opens the Google consent page in your browser.
+2. You pick the account and press **Accept** — only the user can authorize.
+3. rclone receives the callback and the remote is created in `rclone.conf`.
+   The token never leaves the machine and is never shown in the UI.
+4. Press *reload* and select the new account in the mirror.
+
+The panel shows the waiting state with an "Open Google consent" link and a
+cancel button. No terminal needed.
+
 ## Settings (mirrors & accounts)
 
 The **Settings** tab edits everything at runtime (persisted to

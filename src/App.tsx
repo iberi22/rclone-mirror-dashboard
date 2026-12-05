@@ -76,6 +76,7 @@ type Mirror = {
   filter: string; script: string; log: string; cache: string; folders: string[]; ttlSeconds: number
 }
 type AppConfig = { active: string; mirrors: Mirror[] }
+type ConnectJob = { state: string; name: string; url: string; message: string; started: number }
 type Remote = { name: string; type: string; hasToken: boolean; quotaUsed: number; quotaTotal: number; error?: string }
 
 function Field({ label, value, onChange, placeholder }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string }) {
@@ -98,6 +99,8 @@ export default function App() {
   const [draft, setDraft] = useState<Mirror | null>(null)
   const [remotes, setRemotes] = useState<Remote[]>([])
   const [saved, setSaved] = useState<string | null>(null)
+  const [connName, setConnName] = useState('')
+  const [conn, setConn] = useState<ConnectJob | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -133,6 +136,30 @@ export default function App() {
     const t = setInterval(load, 10_000)
     return () => clearInterval(t)
   }, [load, loadConfig, loadRemotes])
+
+  const pollConnect = useCallback(async () => {
+    const r = await fetch('/api/connect/status')
+    const j = await r.json()
+    setConn(j)
+    if (j.state === 'done') { loadRemotes(); }
+    return j
+  }, [loadRemotes])
+
+  const startConnect = async () => {
+    const name = (connName || 'gdrive-new').trim()
+    const r = await fetch('/api/connect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) })
+    if (!r.ok) { setConn({ state: 'error', name, url: '', message: await r.text(), started: Date.now() }); return }
+    setConn(await r.json())
+    const t = setInterval(async () => {
+      const j = await pollConnect()
+      if (j.state !== 'waiting') clearInterval(t)
+    }, 2000)
+  }
+
+  const cancelConnect = async () => {
+    await fetch('/api/connect/cancel', { method: 'POST' })
+    pollConnect()
+  }
 
   const saveMirror = async (next?: Mirror) => {
     const m = next || draft
@@ -421,6 +448,31 @@ export default function App() {
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[11px] font-medium">rclone accounts</span>
                 <button onClick={loadRemotes} className="rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[9px] hover:bg-[var(--color-muted)]">reload</button>
+              </div>
+              <div className="mb-2 space-y-1.5">
+                <div className="flex gap-1">
+                  <input value={connName} onChange={(e) => setConnName(e.target.value)} placeholder="new remote name"
+                    className="min-w-0 flex-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-muted)]/40 px-2 py-1 text-[11px] outline-none focus:border-emerald-500/50" />
+                  <button onClick={startConnect} disabled={conn?.state === 'waiting'}
+                    className="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-2 py-1 text-[10px] font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40">
+                    Connect Google
+                  </button>
+                </div>
+                {conn && conn.state !== 'idle' && (
+                  <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-muted)]/30 px-2 py-1.5 text-[10px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={conn.state === 'error' ? 'text-red-300' : conn.state === 'done' ? 'text-emerald-300' : ''}>
+                        {conn.state === 'waiting' ? 'Waiting for Google authorization…' : conn.state === 'done' ? 'Account connected ✓' : conn.message || conn.state}
+                      </span>
+                      {conn.state === 'waiting' && <button onClick={cancelConnect} className="rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[9px]">cancel</button>}
+                    </div>
+                    {conn.state === 'waiting' && conn.url && (
+                      <a href={conn.url} target="_blank" rel="noreferrer" className="mt-1 block truncate text-sky-300 underline">
+                        Open Google consent
+                      </a>
+                    )}
+                  </div>
+                )}
               </div>
               <ul className="space-y-1.5 text-[11px]">
                 {remotes.map((r) => (
