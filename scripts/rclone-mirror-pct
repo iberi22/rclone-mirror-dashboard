@@ -1,15 +1,25 @@
 #!/usr/bin/env bash
-# Waybar module: mirrored % per folder (filtered local vs gdrive:SWAL/tree/<folder>)
-# Usage: swal-sync-pct            -> Waybar JSON (cache; async refresh when stale)
-#        swal-sync-pct --refresh  -> recompute now (blocking)
+# rclone mirror widget: mirrored % per folder (filtered local vs remote).
+# Usage: rclone-mirror-pct            -> Waybar JSON (cache; async refresh when stale)
+#        rclone-mirror-pct --refresh  -> recompute now (blocking)
+#
+# Env: SYNC_ROOT (required), SYNC_REMOTE_DIR (default gdrive:), SYNC_FILTER (optional),
+#      SYNC_FOLDERS (optional; auto-detected top-level dirs when empty),
+#      SYNC_CACHE, SYNC_LOCK
 set -u
-BASE=${SYNC_ROOT:-$HOME/proyectosSWAL}
-FILTER=${SYNC_FILTER:-$BASE/drive-ignore.txt}
-CACHE=${SYNC_CACHE:-$HOME/.cache/swal-sync-pct.json}
-LOCK=${SYNC_LOCK:-$HOME/.cache/swal-sync-pct.lock}
-TTL=900
-read -r -a FOLDERS <<< "${SYNC_FOLDERS:-apps archivo synapse docs \"otras apps\" clientes cores periferia reviews externos tools}"
-mkdir -p "$HOME/.cache"
+BASE=${SYNC_ROOT:?SYNC_ROOT must point to the local tree}
+REMOTE=${SYNC_REMOTE_DIR:-gdrive:}
+FILTER=${SYNC_FILTER:-}
+CACHE=${SYNC_CACHE:-$HOME/.cache/rclone-mirror-pct.json}
+LOCK=${SYNC_LOCK:-$HOME/.cache/rclone-mirror-pct.lock}
+TTL=${SYNC_TTL:-900}
+mkdir -p "$(dirname "$CACHE")"
+
+if [ -n "${SYNC_FOLDERS:-}" ]; then
+  read -r -a FOLDERS <<< "$SYNC_FOLDERS"
+else
+  mapfile -t FOLDERS < <(find "$BASE" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort)
+fi
 
 refresh() {
   exec 9>"$LOCK"
@@ -18,8 +28,10 @@ refresh() {
   echo "{" > "$tmp"
   first=1
   for d in "${FOLDERS[@]}"; do
-    loc=$(rclone size "$BASE/$d" --filter-from "$FILTER" --json --stats 0 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("bytes",0))' 2>/dev/null || echo 0)
-    rem=$(rclone size "gdrive:SWAL/tree/$d" --json --stats 0 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("bytes",0))' 2>/dev/null || echo 0)
+    loc_args=("$BASE/$d")
+    [ -n "$FILTER" ] && [ -f "$FILTER" ] && loc_args+=(--filter-from "$FILTER")
+    loc=$(rclone size "${loc_args[@]}" --json --stats 0 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("bytes",0))' 2>/dev/null || echo 0)
+    rem=$(rclone size "${REMOTE%/}/$d" --json --stats 0 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("bytes",0))' 2>/dev/null || echo 0)
     [ $first -eq 0 ] && echo "," >> "$tmp"
     first=0
     printf '  "%s": {"local": %s, "remote": %s}' "$d" "$loc" "$rem" >> "$tmp"

@@ -58,13 +58,13 @@ func cachePath() string {
 	if v := os.Getenv("SYNC_CACHE"); v != "" {
 		return v
 	}
-	return filepath.Join(home(), ".cache", "swal-sync-pct.json")
+	return filepath.Join(home(), ".cache", "rclone-mirror-pct.json")
 }
 func logPath() string {
 	if v := os.Getenv("SYNC_LOG"); v != "" {
 		return v
 	}
-	return filepath.Join(home(), ".cache", "rclone-swal-full.log")
+	return filepath.Join(home(), ".cache", "rclone-mirror.log")
 }
 
 func rcloneSyncPID() int {
@@ -83,7 +83,8 @@ func rcloneSyncPID() int {
 			continue
 		}
 		joined := strings.Join(args, " ")
-		if strings.Contains(joined, " sync ") && strings.Contains(joined, env("SYNC_ROOT", "proyectosSWAL")) {
+		root := os.Getenv("SYNC_ROOT")
+		if strings.Contains(joined, " sync ") && (root == "" || strings.Contains(joined, root)) {
 			return pid
 		}
 	}
@@ -328,7 +329,7 @@ func trimLog(l string) string {
 func act(action string) error {
 	switch action {
 	case "refresh":
-		cmd := exec.Command(env("SYNC_PCT_BIN", filepath.Join(home(), ".local/bin/swal-sync-pct")), "--refresh")
+		cmd := exec.Command(env("SYNC_PCT_BIN", filepath.Join(home(), ".local/bin/rclone-mirror-pct")), "--refresh")
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		return cmd.Start()
 	case "sync":
@@ -383,7 +384,7 @@ func main() {
 			return
 		case "folder":
 			if len(args) < 2 {
-				fmt.Fprintln(os.Stderr, "usage: swal-sync-dashboard folder <name>")
+				fmt.Fprintln(os.Stderr, "usage: rclone-mirror-dashboard folder <name>")
 				os.Exit(2)
 			}
 			cliFolder(args[1])

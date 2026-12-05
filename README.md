@@ -1,4 +1,4 @@
-# SWAL · Sync — floating mirror dashboard
+# rclone · mirror — floating mirror dashboard
 
 Minimal, agent-first monitoring panel for the `proyectosSWAL → gdrive:SWAL/tree`
 rclone push mirror. Informative, not operational: agents drive the sync via
@@ -24,14 +24,14 @@ MCP/RC; humans watch the numbers.
 ```
 React + Tailwind (shadcn tokens, embedded in the Go binary)
         │  /api/status, /api/action
-Go API (stdlib only, ~1 file)  ── reads ──▶ ~/.cache/swal-sync-pct.json   (sizes per folder)
+Go API (stdlib only, ~1 file)  ── reads ──▶ ~/.cache/rclone-mirror-pct.json   (sizes per folder)
         │                                 ~/.cache/rclone-swal-full.log  (activity)
         │                                 /proc (rclone pid, paused state)
         │                                 rclone.conf → Drive API (account, quota)
         └─ serves dist/ (embedded) on 127.0.0.1:8788
 ```
 
-Sizes are produced by `swal-sync-pct --refresh` (rclone size per folder, local
+Sizes are produced by `rclone-mirror-pct --refresh` (rclone size per folder, local
 with `drive-ignore.txt`, remote from `gdrive:SWAL/tree/<folder>`), cached for
 15 min.
 
@@ -41,15 +41,15 @@ Requirements: Go ≥ 1.22, node + pnpm, rclone configured with a `gdrive` remote
 Google Chrome, Hyprland + Waybar.
 
 ```bash
-git clone <repo> swal-sync-dashboard && cd swal-sync-dashboard
+git clone <repo> rclone-mirror-dashboard && cd rclone-mirror-dashboard
 ./install.sh
 ```
 
 `install.sh` builds the SPA + Go binary, installs:
-- `~/.local/opt/swal-sync-dashboard/swal-sync-dashboard` (binary with embedded UI)
-- `~/.config/systemd/user/swal-sync-dashboard.service` (autostart, port 8788)
-- `~/.local/bin/swal-sync-open` (fixed-size floating Chrome window)
-- `~/.local/bin/swal-sync-toggle` (focus or launch the panel)
+- `~/.local/opt/rclone-mirror-dashboard/rclone-mirror-dashboard` (binary with embedded UI)
+- `~/.config/systemd/user/rclone-mirror-dashboard.service` (autostart, port 8788)
+- `~/.local/bin/rclone-mirror-open` (fixed-size floating Chrome window)
+- `~/.local/bin/rclone-mirror-toggle` (focus or launch the panel)
 - prints the Waybar module and Hyprland rules to add (idempotent markers).
 
 Then add to `~/.config/waybar/config` (inside the bar object):
@@ -57,13 +57,13 @@ Then add to `~/.config/waybar/config` (inside the bar object):
 ```json
 "modules-right": [ ..., "custom/syncpct", ... ],
 "custom/syncpct": {
-  "exec": "~/.local/bin/swal-sync-pct",
+  "exec": "~/.local/bin/rclone-mirror-pct",
   "return-type": "json",
   "interval": 30,
   "tooltip": true,
   "format": "{}",
-  "on-click": "~/.local/bin/swal-sync-toggle",
-  "on-click-right": "~/.local/bin/swal-sync-pct --refresh"
+  "on-click": "~/.local/bin/rclone-mirror-toggle",
+  "on-click-right": "~/.local/bin/rclone-mirror-pct --refresh"
 }
 ```
 
@@ -76,7 +76,7 @@ windowrulev2 = pin,class:^(chrome-127\.0\.0\.1__-Default)$
 windowrulev2 = size 440 1000,class:^(chrome-127\.0\.0\.1__-Default)$
 windowrulev2 = move 1460 40,class:^(chrome-127\.0\.0\.1__-Default)$
 windowrulev2 = noborder,class:^(chrome-127\.0\.0\.1__-Default)$
-exec-once = sleep 6 && ~/.local/bin/swal-sync-open
+exec-once = sleep 6 && ~/.local/bin/rclone-mirror-open
 ```
 
 ## Use
@@ -90,17 +90,17 @@ exec-once = sleep 6 && ~/.local/bin/swal-sync-open
 ## Share / reinstall
 
 The project is self-contained (UI embedded in the binary). To share:
-`tar czf swal-sync-dashboard.tgz swal-sync-dashboard/` (exclude `node_modules`,
+`tar czf rclone-mirror-dashboard.tgz rclone-mirror-dashboard/` (exclude `node_modules`,
 `dist` is regenerated). The receiver runs `./install.sh` and adds the two config
 snippets above. Their own `rclone.conf` (`gdrive` remote) and
 `proyectosSWAL/drive-ignore.txt` are required; folder list lives in
-`~/.local/bin/swal-sync-pct` (`FOLDERS`).
+`~/.local/bin/rclone-mirror-pct` (`FOLDERS`).
 
 ## Troubleshooting
 
 - **Colors washed out / weird**: Chrome 156 + Wayland color-management bug —
   launch with `--disable-features=WaylandWpColorManagerV1 --force-color-profile=srgb`
-  (already in `swal-sync-open`).
+  (already in `rclone-mirror-open`).
 - **Translate bar**: page must be served with `<html lang="es">` or Chrome
   offers translation; the launcher also disables `Translate`.
 - **Window tiled instead of floating**: rules match the Chrome class; reload
@@ -113,22 +113,22 @@ snippets above. Their own `rclone.conf` (`gdrive` remote) and
 ## CLI
 
 ```bash
-swal-sync-dashboard status [--json]
-swal-sync-dashboard folders
-swal-sync-dashboard folder docs
-swal-sync-dashboard refresh | sync | pause | resume | close
-swal-sync-dashboard mcp        # stdio MCP
+rclone-mirror-dashboard status [--json]
+rclone-mirror-dashboard folders
+rclone-mirror-dashboard folder docs
+rclone-mirror-dashboard refresh | sync | pause | resume | close
+rclone-mirror-dashboard mcp        # stdio MCP
 ```
 
 ## Nix / SWAL desktop integration
 
 ```nix
 # flake.nix
-inputs.swal-sync.url = "github:iberi22/swal-sync-dashboard";
+inputs.rclone-mirror.url = "github:iberi22/rclone-mirror-dashboard";
 
 # home-manager
-imports = [ inputs.swal-sync.homeManagerModules.default ];
-services.swal-sync = {
+imports = [ inputs.rclone-mirror.homeManagerModules.default ];
+services.rclone-mirror = {
   enable = true;
   port = 8788;
   root = "${config.home.homeDirectory}/proyectosSWAL";
@@ -144,7 +144,7 @@ user service. Add the Waybar module and Hyprland rules from INSTALL.md.
 The binary doubles as an MCP server over stdio:
 
 ```bash
-swal-sync-dashboard --mcp
+rclone-mirror-dashboard --mcp
 ```
 
 Tools: `sync_status`, `sync_folders`, `sync_folder`, `sync_refresh`, `sync_now`,
@@ -154,9 +154,9 @@ OpenCode (`~/.config/opencode/opencode.json`):
 
 ```json
 "mcp": {
-  "swal-sync": {
+  "rclone-mirror": {
     "type": "local",
-    "command": ["~/.local/opt/swal-sync-dashboard/swal-sync-dashboard", "--mcp"],
+    "command": ["~/.local/opt/rclone-mirror-dashboard/rclone-mirror-dashboard", "--mcp"],
     "enabled": true
   }
 }
@@ -165,7 +165,7 @@ OpenCode (`~/.config/opencode/opencode.json`):
 ## Close / reopen
 
 The panel header has an **×** button (closes the window). The Waybar widget
-reopens it (`swal-sync-toggle`), preserving size, position and pinning.
+reopens it (`rclone-mirror-toggle`), preserving size, position and pinning.
 
 ## Roadmap
 

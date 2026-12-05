@@ -1,16 +1,15 @@
 { config, lib, pkgs, ... }:
 
 let
-  cfg = config.services.swal-sync;
+  cfg = config.services.rclone-mirror-dashboard;
   home = config.home.homeDirectory;
 in {
-  options.services.swal-sync = {
-    enable = lib.mkEnableOption "SWAL Sync dashboard (rclone mirror monitor)";
+  options.services.rclone-mirror-dashboard = {
+    enable = lib.mkEnableOption "rclone mirror dashboard";
 
     package = lib.mkOption {
       type = lib.types.package;
       default = pkgs.callPackage ./package.nix { };
-      description = "swal-sync-dashboard package";
     };
 
     port = lib.mkOption {
@@ -20,13 +19,42 @@ in {
 
     root = lib.mkOption {
       type = lib.types.str;
-      default = "${home}/proyectosSWAL";
-      description = "local tree mirrored to Drive";
+      default = "${home}/sync";
+      description = "local tree mirrored to the remote";
+    };
+
+    remoteDir = lib.mkOption {
+      type = lib.types.str;
+      default = "gdrive:";
+      description = "remote root (rclone remote + path)";
+    };
+
+    filter = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "optional rclone filter file";
+    };
+
+    script = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "optional sync script used by the 'sync now' action";
+    };
+
+    log = lib.mkOption {
+      type = lib.types.str;
+      default = "${home}/.cache/rclone-mirror.log";
+    };
+
+    cache = lib.mkOption {
+      type = lib.types.str;
+      default = "${home}/.cache/rclone-mirror-pct.json";
     };
 
     folders = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [ "apps" "archivo" "synapse" "docs" "otras apps" "clientes" "cores" "periferia" "reviews" "externos" "tools" ];
+      default = [ ];
+      description = "folders to measure; empty = auto-detect top-level dirs";
     };
 
     chromeBin = lib.mkOption {
@@ -37,22 +65,21 @@ in {
     openAtLogin = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "launch the floating panel at session start";
     };
   };
 
   config = lib.mkIf cfg.enable {
     home.packages = [ cfg.package ];
 
-    home.file.".local/bin/swal-sync-pct" = {
-      source = ../scripts/swal-sync-pct;
+    home.file.".local/bin/rclone-mirror-pct" = {
+      source = ../scripts/rclone-mirror-pct;
       executable = true;
     };
 
-    home.file.".local/bin/swal-sync-open".text = ''
+    home.file.".local/bin/rclone-mirror-open".text = ''
       #!/usr/bin/env bash
       exec ${cfg.chromeBin} \
-        --user-data-dir="$HOME/.cache/swal-sync-chrome" \
+        --user-data-dir="$HOME/.cache/rclone-mirror-chrome" \
         --app="http://127.0.0.1:${toString cfg.port}" \
         --window-size=440,1000 --window-position=1460,40 \
         --disable-features=WaylandWpColorManagerV1,Translate,TranslateUI \
@@ -60,37 +87,41 @@ in {
         --no-first-run --no-default-browser-check
     '';
 
-    home.file.".local/bin/swal-sync-toggle".text = ''
+    home.file.".local/bin/rclone-mirror-toggle".text = ''
       #!/usr/bin/env bash
       set -u
       ADDR=$(hyprctl clients -j 2>/dev/null | python3 -c '
       import json, sys
       try:
           for c in json.load(sys.stdin):
-              if "SWAL" in c.get("title", ""):
+              if "rclone" in c.get("title", "").lower():
                   print(c["address"]); break
       except Exception:
           pass')
       if [ -n "''${ADDR:-}" ]; then
         hyprctl dispatch focuswindow "address:$ADDR" >/dev/null
       else
-        exec "$HOME/.local/bin/swal-sync-open"
+        exec "$HOME/.local/bin/rclone-mirror-open"
       fi
     '';
 
-    systemd.user.services.swal-sync-dashboard = {
+    systemd.user.services.rclone-mirror-dashboard = {
       Unit = {
-        Description = "SWAL Sync dashboard (rclone mirror status)";
+        Description = "rclone mirror dashboard";
         After = [ "graphical-session.target" ];
         PartOf = [ "graphical-session.target" ];
       };
       Service = {
-        ExecStart = "${cfg.package}/bin/swal-sync-dashboard";
+        ExecStart = "${cfg.package}/bin/rclone-mirror-dashboard";
         Environment = [
           "SYNC_DASH_ADDR=127.0.0.1:${toString cfg.port}"
           "SYNC_ROOT=${cfg.root}"
-          "SYNC_FOLDERS=${lib.concatStringsSep " " cfg.folders}"
-        ];
+          "SYNC_REMOTE_DIR=${cfg.remoteDir}"
+          "SYNC_LOG=${cfg.log}"
+          "SYNC_CACHE=${cfg.cache}"
+        ] ++ lib.optionals (cfg.filter != null) [ "SYNC_FILTER=${cfg.filter}" ]
+          ++ lib.optionals (cfg.script != null) [ "SYNC_SCRIPT=${cfg.script}" ]
+          ++ lib.optionals (cfg.folders != [ ]) [ "SYNC_FOLDERS=${lib.concatStringsSep " " cfg.folders}" ];
         Restart = "always";
         RestartSec = 2;
       };

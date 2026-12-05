@@ -15,19 +15,19 @@ func env(k, def string) string {
 }
 
 func usage() {
-	fmt.Println(`SWAL Sync dashboard
+	fmt.Println(`rclone mirror dashboard
 
 Usage:
-  swal-sync-dashboard [serve]           start the web panel (default)
-  swal-sync-dashboard mcp               MCP server over stdio (agent tools)
-  swal-sync-dashboard status [--json]   overall status
-  swal-sync-dashboard folders           per-folder mirrored % (worst first)
-  swal-sync-dashboard folder <name>     one folder's details
-  swal-sync-dashboard refresh           recompute sizes now
-  swal-sync-dashboard sync              start the mirror script
-  swal-sync-dashboard pause             SIGSTOP the running rclone
-  swal-sync-dashboard resume            SIGCONT the running rclone
-  swal-sync-dashboard close             close the floating panel window
+  rclone-mirror-dashboard [serve]           start the web panel (default)
+  rclone-mirror-dashboard mcp               MCP server over stdio (agent tools)
+  rclone-mirror-dashboard status [--json]   overall status
+  rclone-mirror-dashboard folders           per-folder mirrored % (worst first)
+  rclone-mirror-dashboard folder <name>     one folder's details
+  rclone-mirror-dashboard refresh           recompute sizes now
+  rclone-mirror-dashboard sync              start the mirror script
+  rclone-mirror-dashboard pause             SIGSTOP the running rclone
+  rclone-mirror-dashboard resume            SIGCONT the running rclone
+  rclone-mirror-dashboard close             close the floating panel window
 
 Env: SYNC_DASH_ADDR, SYNC_DASH_URL, SYNC_ROOT, SYNC_LOG, SYNC_CACHE,
      SYNC_SCRIPT, SYNC_FOLDERS`)

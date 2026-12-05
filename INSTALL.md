@@ -1,4 +1,4 @@
-# Installation manual — SWAL Sync dashboard
+# Installation manual — rclone mirror dashboard
 
 A single-binary, agent-first monitoring panel for an `rclone` push mirror
 (local tree → Google Drive). It shows per-folder mirrored %, pending bytes,
@@ -21,7 +21,45 @@ activity, Drive account and quota, and exposes the same operations through a
 
 The binary embeds the UI: no runtime server, no database, no external services.
 
-## 2. Prepare rclone
+## 2. Google Cloud setup (Drive OAuth)
+
+Do this once per Google account.
+
+1. **Create a project** — <https://console.cloud.google.com/projectcreate>
+   (e.g. `rclone-mirror`).
+2. **Enable the Google Drive API** — APIs & Services → Library → *Google Drive
+   API* → **Enable**.
+3. **OAuth consent screen** (Google Auth Platform → Get started):
+   - App name: `rclone mirror`, support email: your address.
+   - Audience: **External**.
+   - Contact email: your address.
+4. **Create the OAuth client** — Google Auth Platform → Clients → Create client:
+   - Application type: **Desktop app**.
+   - Copy the **client ID** and **client secret** (shown once).
+5. **Register your account as a test user** — Auth Platform → Audience → *Test
+   users* → add the Google account whose Drive you will mirror. Without this,
+   Google blocks the consent with `Error 403: access_denied`.
+6. **Wire it into rclone**:
+
+   ```bash
+   rclone config update gdrive client_id "<ID>" client_secret "<SECRET>"
+   rclone config reconnect gdrive:
+   ```
+
+   The browser opens; sign in with the **same account** added as test user and
+   allow access. Verify:
+
+   ```bash
+   rclone about gdrive:      # quota
+   rclone lsd gdrive:        # files
+   ```
+
+> **Testing mode expiry**: while the app stays in *Testing*, refresh tokens can
+> expire every 7 days (repeat `rclone config reconnect gdrive:`). For
+> long-lived use, publish the app (Auth Platform → Publish) — Drive scopes may
+> require verification, but personal use usually works with the testing flow.
+
+## 3. Prepare rclone
 
 ```bash
 rclone config create gdrive drive scope=drive
@@ -41,30 +79,30 @@ remote: gdrive:SWAL/tree
 filter: ~/proyectosSWAL/drive-ignore.txt   (rclone filter file)
 script: ~/proyectosSWAL/scripts/sync-drive-full.sh
 log:    ~/.cache/rclone-swal-full.log
-cache:  ~/.cache/swal-sync-pct.json
+cache:  ~/.cache/rclone-mirror-pct.json
 ```
 
 Everything is configurable (see §6). The filter file must exist; it is the
 list of excludes used by both the sync script and the size calculation.
 
-## 3. Install
+## 4. Install
 
 ```bash
-git clone https://github.com/<you>/swal-sync-dashboard.git
-cd swal-sync-dashboard
+git clone https://github.com/<you>/rclone-mirror-dashboard.git
+cd rclone-mirror-dashboard
 ./install.sh
 ```
 
 `install.sh` builds the UI and the Go binary and installs:
 
-- `~/.local/opt/swal-sync-dashboard/swal-sync-dashboard`
-- `~/.local/bin/swal-sync-pct` (Waybar widget data)
-- `~/.local/bin/swal-sync-open` / `swal-sync-toggle` (floating window)
-- `~/.config/systemd/user/swal-sync-dashboard.service` (enabled + started)
+- `~/.local/opt/rclone-mirror-dashboard/rclone-mirror-dashboard`
+- `~/.local/bin/rclone-mirror-pct` (Waybar widget data)
+- `~/.local/bin/rclone-mirror-open` / `rclone-mirror-toggle` (floating window)
+- `~/.config/systemd/user/rclone-mirror-dashboard.service` (enabled + started)
 
 Then open <http://127.0.0.1:8788>.
 
-## 4. Wire the desktop (optional)
+## 5. Wire the desktop (optional)
 
 ### Waybar
 
@@ -73,13 +111,13 @@ Inside the bar object of `~/.config/waybar/config`:
 ```json
 "modules-right": [ ..., "custom/syncpct", ... ],
 "custom/syncpct": {
-  "exec": "~/.local/bin/swal-sync-pct",
+  "exec": "~/.local/bin/rclone-mirror-pct",
   "return-type": "json",
   "interval": 30,
   "tooltip": true,
   "format": "{}",
-  "on-click": "~/.local/bin/swal-sync-toggle",
-  "on-click-right": "~/.local/bin/swal-sync-pct --refresh"
+  "on-click": "~/.local/bin/rclone-mirror-toggle",
+  "on-click-right": "~/.local/bin/rclone-mirror-pct --refresh"
 }
 ```
 
@@ -94,7 +132,7 @@ windowrulev2 = pin,class:^(chrome-127\.0\.0\.1__-Default)$
 windowrulev2 = size 440 1000,class:^(chrome-127\.0\.0\.1__-Default)$
 windowrulev2 = move 1460 40,class:^(chrome-127\.0\.0\.1__-Default)$
 windowrulev2 = noborder,class:^(chrome-127\.0\.0\.1__-Default)$
-exec-once = sleep 6 && ~/.local/bin/swal-sync-open
+exec-once = sleep 6 && ~/.local/bin/rclone-mirror-open
 ```
 
 The class belongs to the isolated Chrome profile used by the panel; it does
@@ -106,9 +144,9 @@ not affect your normal browser windows. `hyprctl reload` after editing.
 
 ```json
 "mcp": {
-  "swal-sync": {
+  "rclone-mirror": {
     "type": "local",
-    "command": ["~/.local/opt/swal-sync-dashboard/swal-sync-dashboard", "mcp"],
+    "command": ["~/.local/opt/rclone-mirror-dashboard/rclone-mirror-dashboard", "mcp"],
     "enabled": true
   }
 }
@@ -117,20 +155,20 @@ not affect your normal browser windows. `hyprctl reload` after editing.
 Tools: `sync_status`, `sync_folders`, `sync_folder`, `sync_refresh`,
 `sync_now`, `sync_pause`, `sync_resume`, `sync_close_panel`.
 
-## 5. CLI
+## 6. CLI
 
 ```bash
-swal-sync-dashboard status [--json]
-swal-sync-dashboard folders
-swal-sync-dashboard folder docs
-swal-sync-dashboard refresh | sync | pause | resume | close
-swal-sync-dashboard mcp        # stdio MCP
-swal-sync-dashboard [serve]    # web panel (systemd runs this)
+rclone-mirror-dashboard status [--json]
+rclone-mirror-dashboard folders
+rclone-mirror-dashboard folder docs
+rclone-mirror-dashboard refresh | sync | pause | resume | close
+rclone-mirror-dashboard mcp        # stdio MCP
+rclone-mirror-dashboard [serve]    # web panel (systemd runs this)
 ```
 
 The CLI talks to the running service over `127.0.0.1:8788`.
 
-## 6. Configuration (env)
+## 7. Configuration (env)
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -139,16 +177,16 @@ The CLI talks to the running service over `127.0.0.1:8788`.
 | `SYNC_ROOT` | `~/proyectosSWAL` | local tree |
 | `SYNC_SCRIPT` | `$SYNC_ROOT/scripts/sync-drive-full.sh` | sync command |
 | `SYNC_LOG` | `~/.cache/rclone-swal-full.log` | rclone log tailed by the panel |
-| `SYNC_CACHE` | `~/.cache/swal-sync-pct.json` | size cache |
+| `SYNC_CACHE` | `~/.cache/rclone-mirror-pct.json` | size cache |
 | `SYNC_FILTER` | `$SYNC_ROOT/drive-ignore.txt` | rclone filter file |
 | `SYNC_FOLDERS` | `apps archivo synapse docs "otras apps" clientes cores periferia reviews externos tools` | folders to measure |
-| `SYNC_PCT_BIN` | `~/.local/bin/swal-sync-pct` | size refresher |
+| `SYNC_PCT_BIN` | `~/.local/bin/rclone-mirror-pct` | size refresher |
 | `SYNC_PORT` | `8788` | used by install.sh |
 | `CHROME_BIN` | auto-detected | browser for the panel |
 
 Put them in the systemd unit (`Environment=...`) or export them.
 
-## 7. Operations
+## 8. Operations
 
 - **Refresh**: recomputes `rclone size` per folder (local filtered vs remote).
   Cached 15 min; the panel shows the cache timestamp.
@@ -160,17 +198,17 @@ Numbers: overall = Σmin(remote, local) / Σlocal. Remote bytes above local are
 shown as `+extra in Drive` (stale files pending deletion) and never count as
 progress.
 
-## 8. Upgrade / uninstall
+## 9. Upgrade / uninstall
 
 ```bash
 git pull && ./install.sh            # upgrade
-systemctl --user disable --now swal-sync-dashboard.service
-rm -rf ~/.local/opt/swal-sync-dashboard ~/.local/bin/swal-sync-*
-rm -f ~/.config/systemd/user/swal-sync-dashboard.service
+systemctl --user disable --now rclone-mirror-dashboard.service
+rm -rf ~/.local/opt/rclone-mirror-dashboard ~/.local/bin/rclone-mirror-*
+rm -f ~/.config/systemd/user/rclone-mirror-dashboard.service
 # optional: remove the Waybar module and Hyprland rules
 ```
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 | Symptom | Fix |
 |---|---|
@@ -180,10 +218,10 @@ rm -f ~/.config/systemd/user/swal-sync-dashboard.service
 | 100% with missing bytes | update to the current version (old formula summed remote/local) |
 | account shows an error | `rclone.conf` token expired → `rclone config reconnect gdrive:` |
 | port in use | set `SYNC_DASH_ADDR`/`SYNC_PORT` to another port |
-| panel empty | `swal-sync-dashboard refresh` or wait for the 15-min refresh |
+| panel empty | `rclone-mirror-dashboard refresh` or wait for the 15-min refresh |
 
-## 10. Share
+## 11. Share
 
-`tar czf swal-sync-dashboard.tgz swal-sync-dashboard` (exclude `node_modules`).
+`tar czf rclone-mirror-dashboard.tgz rclone-mirror-dashboard` (exclude `node_modules`).
 The receiver runs `./install.sh`; they need their own `rclone.conf` (`gdrive`
 remote), their `drive-ignore.txt` and their `SYNC_FOLDERS` list.

@@ -11,7 +11,7 @@ import (
 )
 
 // Minimal MCP server (stdio, newline-delimited JSON-RPC) exposing the
-// dashboard API as tools. Run: swal-sync-dashboard --mcp
+// dashboard API as tools. Run: rclone-mirror-dashboard --mcp
 
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -200,7 +200,7 @@ func runMCP() int {
 			reply(req.ID, map[string]any{
 				"protocolVersion": "2025-06-18",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "swal-sync", "version": "1.0.0"},
+				"serverInfo":      map[string]any{"name": "rclone-mirror", "version": "1.0.0"},
 			}, nil)
 		case "notifications/initialized":
 			// no response

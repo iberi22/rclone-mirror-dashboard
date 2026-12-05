@@ -1,5 +1,5 @@
 {
-  description = "SWAL Sync dashboard — floating rclone mirror monitor";
+  description = "rclone mirror dashboard — floating rclone mirror monitor";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -10,10 +10,10 @@
     in {
       packages = forAll (pkgs: {
         default = pkgs.callPackage ./nix/package.nix { };
-        swal-sync-dashboard = self.packages.${pkgs.system}.default;
+        rclone-mirror-dashboard = self.packages.${pkgs.system}.default;
       });
 
       homeManagerModules.default = import ./nix/module.nix;
-      homeManagerModules.swal-sync = self.homeManagerModules.default;
+      homeManagerModules.rclone-mirror = self.homeManagerModules.default;
     };
 }

@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# SWAL Sync dashboard — idempotent installer
+# rclone mirror dashboard — idempotent installer
 set -euo pipefail
 
 SRC="$(cd "$(dirname "$0")" && pwd)"
-OPT="${SYNC_PREFIX:-$HOME/.local/opt/swal-sync-dashboard}"
-BIN="$OPT/swal-sync-dashboard"
-UNIT="$HOME/.config/systemd/user/swal-sync-dashboard.service"
+OPT="${PREFIX:-$HOME/.local/opt/rclone-mirror-dashboard}"
+BIN="$OPT/rclone-mirror-dashboard"
+UNIT="$HOME/.config/systemd/user/rclone-mirror-dashboard.service"
 PORT="${SYNC_PORT:-8788}"
+ROOT="${SYNC_ROOT:-$HOME/sync}"
+REMOTE_DIR="${SYNC_REMOTE_DIR:-gdrive:}"
+SCRIPT="${SYNC_SCRIPT:-}"
+LOG="${SYNC_LOG:-$HOME/.cache/rclone-mirror.log}"
+CACHE="${SYNC_CACHE:-$HOME/.cache/rclone-mirror-pct.json}"
+FILTER="${SYNC_FILTER:-}"
+FOLDERS="${SYNC_FOLDERS:-}"
 CHROME="${CHROME_BIN:-$(command -v google-chrome-stable || command -v google-chrome || command -v chromium || true)}"
 
 [ -n "$CHROME" ] || { echo "Chrome/Chromium not found; set CHROME_BIN"; exit 1; }
@@ -19,18 +26,18 @@ pnpm install --silent
 pnpm build
 
 echo "==> building Go binary"
-go build -o swal-sync-dashboard .
+go build -o rclone-mirror-dashboard .
 
 echo "==> installing to $OPT"
 mkdir -p "$OPT" "$HOME/.local/bin"
-install -m 755 swal-sync-dashboard "$BIN"
-install -m 755 scripts/swal-sync-pct "$HOME/.local/bin/swal-sync-pct"
+install -m 755 rclone-mirror-dashboard "$BIN"
+install -m 755 scripts/rclone-mirror-pct "$HOME/.local/bin/rclone-mirror-pct"
 
 echo "==> launchers"
-cat > "$HOME/.local/bin/swal-sync-open" <<EOF
+cat > "$HOME/.local/bin/rclone-mirror-open" <<EOF
 #!/usr/bin/env bash
 exec "$CHROME" \\
-  --user-data-dir="\$HOME/.cache/swal-sync-chrome" \\
+  --user-data-dir="\$HOME/.cache/rclone-mirror-chrome" \\
   --app="http://127.0.0.1:$PORT" \\
   --window-size=440,1000 \\
   --window-position=1460,40 \\
@@ -39,30 +46,30 @@ exec "$CHROME" \\
   --remote-debugging-port=9223 \\
   --no-first-run --no-default-browser-check
 EOF
-cat > "$HOME/.local/bin/swal-sync-toggle" <<'EOF'
+cat > "$HOME/.local/bin/rclone-mirror-toggle" <<'EOF'
 #!/usr/bin/env bash
 set -u
 ADDR=$(hyprctl clients -j 2>/dev/null | python3 -c '
 import json, sys
 try:
     for c in json.load(sys.stdin):
-        if "SWAL" in c.get("title", ""):
+        if "rclone" in c.get("title", "").lower():
             print(c["address"]); break
 except Exception:
     pass')
 if [ -n "${ADDR:-}" ]; then
   hyprctl dispatch focuswindow "address:$ADDR" >/dev/null
 else
-  exec "$HOME/.local/bin/swal-sync-open"
+  exec "$HOME/.local/bin/rclone-mirror-open"
 fi
 EOF
-chmod +x "$HOME/.local/bin/swal-sync-open" "$HOME/.local/bin/swal-sync-toggle"
+chmod +x "$HOME/.local/bin/rclone-mirror-open" "$HOME/.local/bin/rclone-mirror-toggle"
 
 echo "==> systemd user service"
 mkdir -p "$(dirname "$UNIT")"
 cat > "$UNIT" <<EOF
 [Unit]
-Description=SWAL Sync dashboard (rclone mirror status)
+Description=rclone mirror dashboard
 After=graphical-session.target
 PartOf=graphical-session.target
 
@@ -70,6 +77,13 @@ PartOf=graphical-session.target
 Type=simple
 ExecStart=$BIN
 Environment=SYNC_DASH_ADDR=127.0.0.1:$PORT
+Environment="SYNC_ROOT=$ROOT"
+Environment="SYNC_REMOTE_DIR=$REMOTE_DIR"
+Environment="SYNC_LOG=$LOG"
+Environment="SYNC_CACHE=$CACHE"
+Environment="SYNC_SCRIPT=$SCRIPT"
+Environment="SYNC_FILTER=$FILTER"
+Environment="SYNC_FOLDERS=$FOLDERS"
 Restart=always
 RestartSec=2
 
@@ -77,45 +91,40 @@ RestartSec=2
 WantedBy=graphical-session.target
 EOF
 systemctl --user daemon-reload
-systemctl --user enable swal-sync-dashboard.service
-systemctl --user restart swal-sync-dashboard.service
+systemctl --user enable rclone-mirror-dashboard.service
+systemctl --user restart rclone-mirror-dashboard.service
 
 cat <<EOF
 
 Done.
-  panel      http://127.0.0.1:$PORT
-  CLI        $BIN status | folders | folder <name> | refresh | sync | pause | resume | close
-  MCP        $BIN mcp   (stdio)
+  panel   http://127.0.0.1:$PORT
+  CLI     $BIN status | folders | folder <name> | refresh | sync | pause | resume | close
+  MCP     $BIN mcp
 
 Waybar module (inside the bar object):
 
-  "modules-right": [ ..., "custom/syncpct", ... ],
-  "custom/syncpct": {
-    "exec": "$HOME/.local/bin/swal-sync-pct",
+  "custom/mirror": {
+    "exec": "$HOME/.local/bin/rclone-mirror-pct",
     "return-type": "json",
     "interval": 30,
     "tooltip": true,
     "format": "{}",
-    "on-click": "$HOME/.local/bin/swal-sync-toggle",
-    "on-click-right": "$HOME/.local/bin/swal-sync-pct --refresh"
+    "on-click": "$HOME/.local/bin/rclone-mirror-toggle",
+    "on-click-right": "$HOME/.local/bin/rclone-mirror-pct --refresh"
   }
 
-Hyprland rules (match the isolated Chrome profile class):
+Hyprland (floating panel):
 
-  windowrulev2 = float,class:^(chrome-127\\.0\\.0\\.1__-Default)\$
-  windowrulev2 = pin,class:^(chrome-127\\.0\\.0\\.1__-Default)\$
-  windowrulev2 = size 440 1000,class:^(chrome-127\\.0\\.0\\.1__-Default)\$
-  windowrulev2 = move 1460 40,class:^(chrome-127\\.0\\.0\\.1__-Default)\$
-  windowrulev2 = noborder,class:^(chrome-127\\.0\\.0\\.1__-Default)\$
-  exec-once = sleep 6 && $HOME/.local/bin/swal-sync-open
+  windowrulev2 = float,class:^(chrome-127\\\\.0\\\\.0\\\\.1__-Default)\$
+  windowrulev2 = pin,class:^(chrome-127\\\\.0\\\\.0\\\\.1__-Default)\$
+  windowrulev2 = size 440 1000,class:^(chrome-127\\\\.0\\\\.0\\\\.1__-Default)\$
+  windowrulev2 = move 1460 40,class:^(chrome-127\\\\.0\\\\.0\\\\.1__-Default)\$
 
-OpenCode MCP entry:
+MCP (opencode.json):
 
-  "mcp": { "swal-sync": {
+  "mcp": { "rclone-mirror": {
     "type": "local",
     "command": ["$BIN", "mcp"],
     "enabled": true
   } }
-
-Reload: systemctl --user restart waybar && hyprctl reload
 EOF

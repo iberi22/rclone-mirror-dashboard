@@ -1,3 +1,3 @@
-module swal-sync-dashboard
+module rclone-mirror-dashboard
 
-go 1.24.10
+go 1.22

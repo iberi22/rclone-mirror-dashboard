@@ -123,7 +123,7 @@ export default function App() {
               </svg>
             </div>
             <div>
-              <div className="text-[13px] font-semibold tracking-tight">SWAL · Sync</div>
+              <div className="text-[13px] font-semibold tracking-tight">rclone · mirror</div>
               <div className="text-[10px] muted">push only · agent-first</div>
             </div>
           </div>
