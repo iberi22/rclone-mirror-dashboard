@@ -53,6 +53,7 @@ type status struct {
 	Account account  `json:"account"`
 	MirrorID   string `json:"mirrorId"`
 	MirrorName string `json:"mirrorName"`
+	Syncs      int    `json:"syncs"`
 }
 
 func home() string { h, _ := os.UserHomeDir(); return h }
@@ -69,6 +70,30 @@ func logPath() string {
 	return filepath.Join(home(), ".cache", "rclone-mirror.log")
 }
 
+func rcloneSyncPIDs(root string) []int {
+	entries, _ := os.ReadDir("/proc")
+	var out []int
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		args := strings.Split(string(b), "\x00")
+		if len(args) < 3 || !strings.Contains(args[0], "rclone") {
+			continue
+		}
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, " sync ") && (root == "" || strings.Contains(joined, root)) {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
 func rcloneSyncPID(root string) int {
 	entries, _ := os.ReadDir("/proc")
 	for _, e := range entries {
@@ -81,7 +106,7 @@ func rcloneSyncPID(root string) int {
 			continue
 		}
 		args := strings.Split(string(b), "\x00")
-		if len(args) < 3 || !strings.HasSuffix(args[0], "rclone") {
+		if len(args) < 3 || !strings.Contains(args[0], "rclone") {
 			continue
 		}
 		joined := strings.Join(args, " ")
@@ -341,10 +366,11 @@ func buildStatus() status {
 		}
 	}
 
-	if pid := rcloneSyncPID(m.Root); pid > 0 {
+	if pids := rcloneSyncPIDs(m.Root); len(pids) > 0 {
 		st.Running = true
-		st.PID = pid
-		st.Paused = isPaused(pid)
+		st.PID = pids[0]
+		st.Paused = isPaused(pids[0])
+		st.Syncs = len(pids)
 	}
 
 	if b, err := os.ReadFile(logPath()); err == nil {
@@ -396,26 +422,42 @@ func act(action string) error {
 		if m.Script == "" {
 			return fmt.Errorf("no sync script configured for this mirror")
 		}
+		if pid := rcloneSyncPID(m.Root); pid > 0 {
+			return fmt.Errorf("a sync is already running for this mirror (pid %d)", pid)
+		}
 		cmd := exec.Command("bash", m.Script)
 		cmd.Env = append(os.Environ(), m.env()...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		return cmd.Start()
 	case "close":
 		return closePanel()
+	case "stop":
+		m := currentMirror()
+		if m.Root == "" {
+			return fmt.Errorf("mirror root not set")
+		}
+		pids := rcloneSyncPIDs(m.Root)
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
+		return nil
 	case "pause", "resume":
 		m := currentMirror()
 		if m.Root == "" {
 			return fmt.Errorf("mirror root not set: refusing to signal an arbitrary rclone process")
 		}
-		pid := rcloneSyncPID(m.Root)
-		if pid == 0 {
+		pids := rcloneSyncPIDs(m.Root)
+		if len(pids) == 0 {
 			return fmt.Errorf("no sync running")
 		}
 		sig := syscall.SIGSTOP
 		if action == "resume" {
 			sig = syscall.SIGCONT
 		}
-		return syscall.Kill(pid, sig)
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, sig)
+		}
+		return nil
 	}
 	return fmt.Errorf("unknown action %q", action)
 }
