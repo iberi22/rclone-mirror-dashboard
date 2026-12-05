@@ -333,7 +333,7 @@ export default function App() {
                 <div className="text-[10px] muted">Pending upload</div>
                 <div className="text-[20px] font-semibold tracking-tight">{fmt(status?.pending ?? 0)}</div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  <Pill tone={done === folders.length ? 'ok' : 'warn'}>{done}/{folders.length} complete</Pill>
+                  <Pill tone={done === folders.length ? 'ok' : 'warn'}>{done}/{folders.length} in sync</Pill>
                   {worst && <Pill tone="info">worst: {worst.name} {worst.pct}%</Pill>}
                 </div>
               </div>

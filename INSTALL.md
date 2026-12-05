@@ -133,8 +133,8 @@ Inside the bar object of `~/.config/waybar/config`:
 }
 ```
 
-`⇅ 100% ·+549M` = % of your local bytes already in Drive, followed by bytes
-that exist only in Drive (amber above 100 MB); `?N` = folders rclone could not
+`⇅ 87% ·+549M` = % of the whole tree (local + Drive-only) that is identical,
+followed by bytes that exist only in Drive (amber above 100 MB); `?N` = folders rclone could not
 measure; hover = per-folder breakdown with "faltan X"; click = open the
 floating panel; right-click = recompute.
 

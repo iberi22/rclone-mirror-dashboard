@@ -114,7 +114,7 @@ def human(n):
         return "%.0fK" % (n / 1024)
     return "%dB" % n
 
-tot_l = tot_ok = extra_total = 0
+tot_l = tot_ok = tot_union = extra_total = 0
 unmeasured = []
 lines = []
 for d, v in data.items():
@@ -123,10 +123,11 @@ for d, v in data.items():
         unmeasured.append(d)
         lines.append("%-12s   ?   sin medir (rclone fallo)" % d)
         continue
-    tot_l += l
     tot_ok += min(l, r)
+    tot_union += max(l, r)
     extra_total += max(0, r - l)
-    pc = min(100, round(100 * min(l, r) / l)) if l else (100 if r == 0 else 0)
+    hi = max(l, r)
+    pc = 100 if hi == 0 else min(100, round(100 * min(l, r) / hi))
     if l > r:
         note = "faltan %s" % human(l - r)
     elif r > l:
@@ -135,20 +136,20 @@ for d, v in data.items():
         note = "al dia"
     lines.append("%-12s %3d%%   %s" % (d, pc, note))
 
-pct = round(100 * tot_ok / tot_l) if tot_l else 0
+pct = round(100 * tot_ok / tot_union) if tot_union else 0
 suffix = ""
 if extra_total >= 10 * 1024 ** 2:
     suffix = " \u00b7+" + human(extra_total)
 if unmeasured:
     suffix += " \u00b7?%d" % len(unmeasured)
 ts = datetime.datetime.fromtimestamp(os.path.getmtime(p)).strftime("%H:%M")
-tooltip = ("%% espejado de tus datos locales (extra = huerfanos en Drive)\n"
-           "medido %s\n\n%s\n\nClick: abrir panel \u00b7 Click derecho: recalcular") % (ts, "\n".join(lines))
+tooltip = ("%% espejado del arbol completo (local + huerfanos en Drive)\n"
+           "medido %s\n\n%s\n\nClick: abrir/cerrar panel \u00b7 Click derecho: recalcular") % (ts, "\n".join(lines))
 if unmeasured:
     cls = "bad"
 elif pct >= 99 and extra_total < 100 * 1024 ** 2:
     cls = "ok"
-elif pct >= 90:
+elif pct >= 85:
     cls = "warn"
 else:
     cls = "bad"

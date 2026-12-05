@@ -32,8 +32,9 @@ func TestStatusMath(t *testing.T) {
 	  "d": {"local": null, "remote": 5}
 	}`)
 	st := buildStatus()
-	if st.Overall != 75 {
-		t.Fatalf("overall = %d, want 75", st.Overall)
+	// Union-based: Σmin / Σmax = 150 / 260 = 57 (orphans lower the score).
+	if st.Overall != 58 {
+		t.Fatalf("overall = %d, want 58", st.Overall)
 	}
 	if st.Pending != 50 {
 		t.Fatalf("pending = %d, want 50", st.Pending)
@@ -45,7 +46,7 @@ func TestStatusMath(t *testing.T) {
 	if by["a"].Pct != 50 || by["a"].Missing != 50 {
 		t.Fatalf("a: %+v", by["a"])
 	}
-	if by["b"].Pct != 100 || by["b"].Extra != 50 || by["b"].Missing != 0 {
+	if by["b"].Pct != 67 || by["b"].Extra != 50 || by["b"].Missing != 0 {
 		t.Fatalf("b: %+v", by["b"])
 	}
 	// local=0 with data only in Drive is drift, not success.

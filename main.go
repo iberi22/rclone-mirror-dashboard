@@ -24,13 +24,13 @@ import (
 var distFS embed.FS
 
 type folder struct {
-	Name    string `json:"name"`
-	Local   int64  `json:"local"`
-	Remote  int64  `json:"remote"`
-	Pct        int   `json:"pct"`
-	Missing    int64 `json:"missing"`
-	Extra      int64 `json:"extra"`
-	Unmeasured bool  `json:"unmeasured,omitempty"`
+	Name       string `json:"name"`
+	Local      int64  `json:"local"`
+	Remote     int64  `json:"remote"`
+	Pct        int    `json:"pct"`
+	Missing    int64  `json:"missing"`
+	Extra      int64  `json:"extra"`
+	Unmeasured bool   `json:"unmeasured,omitempty"`
 }
 
 type account struct {
@@ -42,19 +42,19 @@ type account struct {
 }
 
 type status struct {
-	Overall int      `json:"overall"`
-	Folders []folder `json:"folders"`
-	Running bool     `json:"running"`
-	Paused  bool     `json:"paused"`
-	PID     int      `json:"pid"`
-	Updated int64    `json:"updated"`
-	Log     []string `json:"log"`
-	Errors  int      `json:"errors"`
-	Pending int64    `json:"pending"`
-	Account account  `json:"account"`
-	MirrorID   string `json:"mirrorId"`
-	MirrorName string `json:"mirrorName"`
-	Syncs      int    `json:"syncs"`
+	Overall    int      `json:"overall"`
+	Folders    []folder `json:"folders"`
+	Running    bool     `json:"running"`
+	Paused     bool     `json:"paused"`
+	PID        int      `json:"pid"`
+	Updated    int64    `json:"updated"`
+	Log        []string `json:"log"`
+	Errors     int      `json:"errors"`
+	Pending    int64    `json:"pending"`
+	Account    account  `json:"account"`
+	MirrorID   string   `json:"mirrorId"`
+	MirrorName string   `json:"mirrorName"`
+	Syncs      int      `json:"syncs"`
 }
 
 func home() string { h, _ := os.UserHomeDir(); return h }
@@ -84,15 +84,34 @@ func rcloneSyncPIDs(root string) []int {
 			continue
 		}
 		args := strings.Split(string(b), "\x00")
-		if len(args) < 3 || !strings.Contains(args[0], "rclone") {
+		if !isRcloneSync(args) {
 			continue
 		}
-		joined := strings.Join(args, " ")
-		if strings.Contains(joined, " sync ") && (root == "" || strings.Contains(joined, root)) {
+		if root == "" || strings.Contains(strings.Join(args, " "), root) {
 			out = append(out, pid)
 		}
 	}
 	return out
+}
+
+// isRcloneSync reports whether argv is an actual `rclone sync`. The dashboard
+// binary and `rclone size` also carry "rclone" in argv[0], which used to make
+// the panel report a phantom "sync running".
+func isRcloneSync(args []string) bool {
+	if len(args) < 2 {
+		return false
+	}
+	base := filepath.Base(args[0])
+	if base != "rclone" && !strings.HasPrefix(base, ".rclone") {
+		return false
+	}
+	for _, a := range args[1:] {
+		if a == "" || strings.HasPrefix(a, "-") {
+			continue
+		}
+		return a == "sync"
+	}
+	return false
 }
 
 func rcloneSyncPID(root string) int {
@@ -107,11 +126,10 @@ func rcloneSyncPID(root string) int {
 			continue
 		}
 		args := strings.Split(string(b), "\x00")
-		if len(args) < 3 || !strings.Contains(args[0], "rclone") {
+		if !isRcloneSync(args) {
 			continue
 		}
-		joined := strings.Join(args, " ")
-		if strings.Contains(joined, " sync ") && (root == "" || strings.Contains(joined, root)) {
+		if root == "" || strings.Contains(strings.Join(args, " "), root) {
 			return pid
 		}
 	}
@@ -278,7 +296,6 @@ func driveAccount(remoteName string) account {
 	return acc
 }
 
-
 // panelWindow returns the address and pid of the floating panel window.
 func panelWindow() (string, int) {
 	out, err := exec.Command("hyprctl", "clients", "-j").Output()
@@ -347,14 +364,13 @@ func buildStatus() status {
 					continue
 				}
 				f.Local, f.Remote = *v.Local, *v.Remote
-				switch {
-				case f.Local > 0:
-					f.Pct = int(min64(100, 100*f.Remote/f.Local))
-				case f.Remote == 0:
+				// "Mirrored" = how much of the union (local + Drive-only) is
+				// identical. Orphans in Drive lower it; they are not progress.
+				hi, lo := max64(f.Local, f.Remote), min64(f.Local, f.Remote)
+				if hi == 0 {
 					f.Pct = 100
-				default:
-					// Nothing local, data only in Drive: everything is extra.
-					f.Pct = 0
+				} else {
+					f.Pct = int((100*lo + hi/2) / hi)
 				}
 				if f.Local > f.Remote {
 					f.Missing = f.Local - f.Remote
@@ -369,14 +385,17 @@ func buildStatus() status {
 				}
 				return st.Folders[i].Pct < st.Folders[j].Pct
 			})
-			var tl, tr, tm int64
+			var lo, hi, tm int64
 			for _, f := range st.Folders {
-				tl += f.Local
-				tr += min64(f.Remote, f.Local)
+				if f.Unmeasured {
+					continue
+				}
+				lo += min64(f.Remote, f.Local)
+				hi += max64(f.Remote, f.Local)
 				tm += f.Missing
 			}
-			if tl > 0 {
-				st.Overall = int(100 * tr / tl)
+			if hi > 0 {
+				st.Overall = int((100*lo + hi/2) / hi)
 			}
 			st.Pending = tm
 		}
@@ -481,7 +500,6 @@ func act(action string) error {
 	return fmt.Errorf("unknown action %q", action)
 }
 
-
 func newMux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
@@ -493,7 +511,9 @@ func newMux() http.Handler {
 			http.Error(w, "POST only", 405)
 			return
 		}
-		var body struct{ Action string `json:"action"` }
+		var body struct {
+			Action string `json:"action"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "bad json", 400)
 			return
@@ -559,6 +579,13 @@ func main() {
 	}
 	log.Printf("sync dashboard on http://%s", addr)
 	log.Fatal(http.ListenAndServe(addr, mux))
+}
+
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func min64(a, b int64) int64 {
