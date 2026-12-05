@@ -18,6 +18,7 @@ JSON
 
 PORT=8799
 SYNC_NO_ACCOUNT=1 \
+SYNC_CONFIG="$TMP/no-config.json" \
 SYNC_ROOT="$TMP/root" \
 SYNC_CACHE="$TMP/cache.json" \
 SYNC_LOG="$TMP/log" \
@@ -63,8 +64,7 @@ code, _ = post("refresh")
 assert code == 200, code
 code, body = post("nope")
 assert code == 500 and "unknown action" in body, (code, body)
-code, body = post("close")
-assert code == 500 and "not found" in body, (code, body)
+# close is not asserted here: it targets the real desktop window by title.
 code, body = post("pause")
 assert code == 500, (code, body)
 print("HTTP OK")
