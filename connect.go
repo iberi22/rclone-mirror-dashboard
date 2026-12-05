@@ -128,7 +128,7 @@ func runConnect(name, mode string) {
 	var werr error
 	select {
 	case werr = <-done:
-	case <-time.After(5 * time.Minute):
+	case <-time.After(10 * time.Minute):
 		_ = cmd.Process.Kill()
 		setJob(func(j *ConnectJob) { j.State, j.Message = "error", "timed out waiting for authorization" })
 		connMu.Lock()
@@ -212,7 +212,7 @@ func cancelConnect() {
 	}
 	setJob(func(j *ConnectJob) {
 		if j.State == "waiting" {
-			j.State, j.Message = "cancelled", "cancelled by user"
+			j.State, j.Message, j.URL = "cancelled", "cancelled by user", ""
 		}
 	})
 }
