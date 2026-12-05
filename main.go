@@ -51,23 +51,25 @@ type status struct {
 	Errors  int      `json:"errors"`
 	Pending int64    `json:"pending"`
 	Account account  `json:"account"`
+	MirrorID   string `json:"mirrorId"`
+	MirrorName string `json:"mirrorName"`
 }
 
 func home() string { h, _ := os.UserHomeDir(); return h }
 func cachePath() string {
-	if v := os.Getenv("SYNC_CACHE"); v != "" {
+	if v := currentMirror().Cache; v != "" {
 		return v
 	}
 	return filepath.Join(home(), ".cache", "rclone-mirror-pct.json")
 }
 func logPath() string {
-	if v := os.Getenv("SYNC_LOG"); v != "" {
+	if v := currentMirror().Log; v != "" {
 		return v
 	}
 	return filepath.Join(home(), ".cache", "rclone-mirror.log")
 }
 
-func rcloneSyncPID() int {
+func rcloneSyncPID(root string) int {
 	entries, _ := os.ReadDir("/proc")
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
@@ -83,7 +85,6 @@ func rcloneSyncPID() int {
 			continue
 		}
 		joined := strings.Join(args, " ")
-		root := os.Getenv("SYNC_ROOT")
 		if strings.Contains(joined, " sync ") && (root == "" || strings.Contains(joined, root)) {
 			return pid
 		}
@@ -117,7 +118,7 @@ type rcloneRemote struct {
 	ClientSecret string
 }
 
-func readGdrive() (rcloneRemote, error) {
+func readGdrive(remoteName string) (rcloneRemote, error) {
 	var out rcloneRemote
 	b, err := os.ReadFile(filepath.Join(home(), ".config/rclone/rclone.conf"))
 	if err != nil {
@@ -130,7 +131,7 @@ func readGdrive() (rcloneRemote, error) {
 			section = strings.Trim(line, "[]")
 			continue
 		}
-		if section != "gdrive" {
+		if section != remoteName {
 			continue
 		}
 		k, v, ok := strings.Cut(line, "=")
@@ -191,7 +192,7 @@ func accessToken(r rcloneRemote) (string, error) {
 	return out.AccessToken, nil
 }
 
-func driveAccount() account {
+func driveAccount(remoteName string) account {
 	if os.Getenv("SYNC_NO_ACCOUNT") != "" {
 		return account{}
 	}
@@ -200,8 +201,9 @@ func driveAccount() account {
 	if time.Since(accAt) < 10*time.Minute && accCache.Email != "" {
 		return accCache
 	}
+	_ = remoteName
 	acc := account{}
-	r, err := readGdrive()
+	r, err := readGdrive(remoteName)
 	if err != nil {
 		acc.Error = err.Error()
 		return acc
@@ -302,7 +304,8 @@ func closePanel() error {
 }
 
 func buildStatus() status {
-	st := status{Updated: time.Now().Unix()}
+	m := currentMirror()
+	st := status{Updated: time.Now().Unix(), MirrorID: m.ID, MirrorName: m.Name}
 
 	if raw, err := os.ReadFile(cachePath()); err == nil {
 		var m map[string]struct{ Local, Remote int64 }
@@ -338,7 +341,7 @@ func buildStatus() status {
 		}
 	}
 
-	if pid := rcloneSyncPID(); pid > 0 {
+	if pid := rcloneSyncPID(m.Root); pid > 0 {
 		st.Running = true
 		st.PID = pid
 		st.Paused = isPaused(pid)
@@ -367,7 +370,7 @@ func buildStatus() status {
 		st.Log = tail
 	}
 
-	st.Account = driveAccount()
+	st.Account = driveAccount(m.RemoteName)
 	return st
 }
 
@@ -383,20 +386,28 @@ func trimLog(l string) string {
 func act(action string) error {
 	switch action {
 	case "refresh":
+		m := currentMirror()
 		cmd := exec.Command(env("SYNC_PCT_BIN", filepath.Join(home(), ".local/bin/rclone-mirror-pct")), "--refresh")
+		cmd.Env = append(os.Environ(), m.env()...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		return cmd.Start()
 	case "sync":
-		cmd := exec.Command("bash", env("SYNC_SCRIPT", filepath.Join(home(), "proyectosSWAL/scripts/sync-drive-full.sh")))
+		m := currentMirror()
+		if m.Script == "" {
+			return fmt.Errorf("no sync script configured for this mirror")
+		}
+		cmd := exec.Command("bash", m.Script)
+		cmd.Env = append(os.Environ(), m.env()...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		return cmd.Start()
 	case "close":
 		return closePanel()
 	case "pause", "resume":
-		if os.Getenv("SYNC_ROOT") == "" {
-			return fmt.Errorf("SYNC_ROOT not set: refusing to signal an arbitrary rclone process")
+		m := currentMirror()
+		if m.Root == "" {
+			return fmt.Errorf("mirror root not set: refusing to signal an arbitrary rclone process")
 		}
-		pid := rcloneSyncPID()
+		pid := rcloneSyncPID(m.Root)
 		if pid == 0 {
 			return fmt.Errorf("no sync running")
 		}
@@ -433,12 +444,22 @@ func newMux() http.Handler {
 		w.Header().Set("content-type", "application/json")
 		fmt.Fprint(w, `{"ok":true}`)
 	})
+	mux.HandleFunc("/api/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			handlePostConfig(w, r)
+			return
+		}
+		handleGetConfig(w, r)
+	})
+	mux.HandleFunc("/api/remotes", handleRemotes)
+	mux.HandleFunc("/api/detect", handleDetect)
 	sub, _ := fs.Sub(distFS, "dist")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
 	return mux
 }
 
 func main() {
+	loadConfig()
 	args := os.Args[1:]
 	if len(args) > 0 {
 		switch args[0] {

@@ -1,10 +1,12 @@
 # rclone · mirror — floating mirror dashboard
 
-Minimal, agent-first monitoring panel for the `proyectosSWAL → gdrive:SWAL/tree`
+Minimal, agent-first monitoring panel for the local tree → remote
 rclone push mirror. Informative, not operational: agents drive the sync via
 MCP/RC; humans watch the numbers.
 
 ![panel](./docs/panel.png)
+
+![settings](./docs/settings.png)
 
 ## What it shows
 
@@ -32,7 +34,7 @@ Go API (stdlib only, ~1 file)  ── reads ──▶ ~/.cache/rclone-mirror-pct
 ```
 
 Sizes are produced by `rclone-mirror-pct --refresh` (rclone size per folder, local
-with `drive-ignore.txt`, remote from `gdrive:SWAL/tree/<folder>`), cached for
+with `drive-ignore.txt`, remote from `${SYNC_REMOTE_DIR}/<folder>`), cached for
 15 min.
 
 ## Install (new machine)
@@ -93,7 +95,7 @@ The project is self-contained (UI embedded in the binary). To share:
 `tar czf rclone-mirror-dashboard.tgz rclone-mirror-dashboard/` (exclude `node_modules`,
 `dist` is regenerated). The receiver runs `./install.sh` and adds the two config
 snippets above. Their own `rclone.conf` (`gdrive` remote) and
-`proyectosSWAL/drive-ignore.txt` are required; folder list lives in
+a filter file (if used) are required; the folder list lives in
 `~/.local/bin/rclone-mirror-pct` (`FOLDERS`).
 
 ## Troubleshooting
@@ -109,6 +111,20 @@ snippets above. Their own `rclone.conf` (`gdrive` remote) and
 - **100% with missing bytes**: overall = Σmin(remote,local)/Σlocal; extra remote
   files (pending deletion) never count as progress.
 - **Port in use**: set `SYNC_DASH_ADDR=127.0.0.1:8789` in the unit.
+
+## Settings (mirrors & accounts)
+
+The **Settings** tab edits everything at runtime (persisted to
+`~/.config/rclone-mirror-dashboard/config.json`, env vars act as defaults):
+
+- **Mirrors**: add/delete/select. Each mirror = name, rclone account (remote),
+  local root, remote dir, filter file, sync script, log, cache, refresh TTL and
+  the **folder list** (with a *detect* button that reads the local tree).
+- **rclone accounts**: every remote in `rclone.conf` with type and quota. To add
+  an account run `rclone config` in a terminal (new remote → drive → authorize),
+  then press *reload* and pick it in the mirror.
+- Per-mirror status: the dashboard, the Waybar widget and the CLI/MCP all follow
+  the **active mirror**.
 
 ## CLI
 
@@ -131,7 +147,7 @@ imports = [ inputs.rclone-mirror.homeManagerModules.default ];
 services.rclone-mirror = {
   enable = true;
   port = 8788;
-  root = "${config.home.homeDirectory}/proyectosSWAL";
+  root = "${config.home.homeDirectory}/sync";
   folders = [ "apps" "archivo" "docs" "otras apps" "clientes" "cores" "periferia" ];
 };
 ```

@@ -13,6 +13,8 @@ type Status = {
   errors: number
   pending: number
   account: Account
+  mirrorId: string
+  mirrorName: string
 }
 
 const GB = 1073741824
@@ -21,6 +23,16 @@ const MB = 1048576
 function fmt(bytes: number) {
   if (bytes >= GB) return `${(bytes / GB).toFixed(2)} GB`
   return `${(bytes / MB).toFixed(1)} MB`
+}
+
+
+function maskEmail(email: string) {
+  const at = email.indexOf('@')
+  if (at < 0) return email
+  const local = email.slice(0, at)
+  const domain = email.slice(at + 1)
+  const keep = Math.min(4, Math.max(2, local.length - 1))
+  return `${local.slice(0, keep)}•••@${domain}`
 }
 
 function barColor(pct: number) {
@@ -59,12 +71,33 @@ function Pill({ tone, children }: { tone: 'ok' | 'warn' | 'bad' | 'info'; childr
   return <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium ${map[tone]}`}>{children}</span>
 }
 
-type Tab = 'overview' | 'folders' | 'activity' | 'health'
+type Mirror = {
+  id: string; name: string; remoteName: string; root: string; remoteDir: string
+  filter: string; script: string; log: string; cache: string; folders: string[]; ttlSeconds: number
+}
+type AppConfig = { active: string; mirrors: Mirror[] }
+type Remote = { name: string; type: string; hasToken: boolean; quotaUsed: number; quotaTotal: number; error?: string }
+
+function Field({ label, value, onChange, placeholder }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string }) {
+  return (
+    <label className="block">
+      <span className="mb-0.5 block text-[9px] uppercase tracking-wide muted">{label}</span>
+      <input value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)}
+        className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-muted)]/40 px-2 py-1 text-[11px] outline-none focus:border-emerald-500/50" />
+    </label>
+  )
+}
+
+type Tab = 'overview' | 'folders' | 'activity' | 'health' | 'settings'
 
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('overview')
+  const [config, setConfig] = useState<AppConfig | null>(null)
+  const [draft, setDraft] = useState<Mirror | null>(null)
+  const [remotes, setRemotes] = useState<Remote[]>([])
+  const [saved, setSaved] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -77,11 +110,74 @@ export default function App() {
     }
   }, [])
 
+  const loadConfig = useCallback(async () => {
+    try {
+      const r = await fetch('/api/config')
+      const d = await r.json()
+      setConfig(d.config)
+      const active = d.config.mirrors.find((m: Mirror) => m.id === d.config.active) || d.config.mirrors[0]
+      setDraft(active)
+    } catch {}
+  }, [])
+
+  const loadRemotes = useCallback(async () => {
+    try {
+      const r = await fetch('/api/remotes')
+      const d = await r.json()
+      setRemotes(d.remotes || [])
+    } catch {}
+  }, [])
+
   useEffect(() => {
-    load()
+    load(); loadConfig(); loadRemotes()
     const t = setInterval(load, 10_000)
     return () => clearInterval(t)
-  }, [load])
+  }, [load, loadConfig, loadRemotes])
+
+  const saveMirror = async (next?: Mirror) => {
+    const m = next || draft
+    if (!m || !config) return
+    const mirrors = config.mirrors.map((x) => (x.id === m.id ? m : x))
+    const r = await fetch('/api/config', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ active: config.active, mirrors }) })
+    const d = await r.json()
+    setConfig(d.config); setDraft(d.config.mirrors.find((x: Mirror) => x.id === d.config.active) || d.config.mirrors[0])
+    setSaved('saved'); setTimeout(() => setSaved(null), 1500)
+    load(); loadRemotes()
+  }
+
+  const addMirror = async () => {
+    if (!config) return
+    const id = 'm' + Date.now()
+    const m: Mirror = { id, name: 'new mirror', remoteName: remotes[0]?.name || 'gdrive', root: '', remoteDir: 'gdrive:', filter: '', script: '', log: '', cache: '', folders: [], ttlSeconds: 900 }
+    const mirrors = [...config.mirrors, m]
+    const r = await fetch('/api/config', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ active: id, mirrors }) })
+    const d = await r.json(); setConfig(d.config); setDraft(d.config.mirrors.find((x: Mirror) => x.id === id)); load()
+  }
+
+  const deleteMirror = async () => {
+    if (!config || !draft || config.mirrors.length < 2) return
+    const mirrors = config.mirrors.filter((x) => x.id !== draft.id)
+    const r = await fetch('/api/config', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ active: mirrors[0].id, mirrors }) })
+    const d = await r.json(); setConfig(d.config); setDraft(d.config.mirrors[0]); load()
+  }
+
+  const selectMirror = async (id: string) => {
+    if (!config) return
+    const r = await fetch('/api/config', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ active: id, mirrors: config.mirrors }) })
+    const d = await r.json(); setConfig(d.config); setDraft(d.config.mirrors.find((x: Mirror) => x.id === id) || d.config.mirrors[0]); load()
+  }
+
+  const detectFolders = async () => {
+    if (!draft) return
+    const r = await fetch('/api/detect?path=' + encodeURIComponent(draft.root))
+    if (!r.ok) return
+    const d = await r.json()
+    setDraft({ ...draft, folders: d.folders })
+  }
 
   const act = async (action: string) => {
     try {
@@ -99,8 +195,8 @@ export default function App() {
   const quotaPct = acc && acc.quotaTotal > 0 ? Math.round((100 * acc.quotaUsed) / acc.quotaTotal) : 0
 
   const Tabs = (
-    <div className="grid grid-cols-4 gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-card)] p-1">
-      {(['overview', 'folders', 'activity', 'health'] as Tab[]).map((t) => (
+    <div className="grid grid-cols-5 gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-card)] p-1">
+      {(['overview', 'folders', 'activity', 'health', 'settings'] as Tab[]).map((t) => (
         <button key={t} onClick={() => setTab(t)}
           className={`rounded-lg px-2 py-1.5 text-[11px] font-medium capitalize transition-colors ${
             tab === t ? 'bg-[var(--color-muted)] text-[var(--color-foreground)]' : 'muted hover:text-[var(--color-foreground)]'
@@ -124,7 +220,7 @@ export default function App() {
             </div>
             <div>
               <div className="text-[13px] font-semibold tracking-tight">rclone · mirror</div>
-              <div className="text-[10px] muted">push only · agent-first</div>
+              <div className="text-[10px] muted">{status?.mirrorName ? `mirror: ${status.mirrorName}` : 'push only · agent-first'}</div>
             </div>
           </div>
           <div className="flex items-center gap-1.5">
@@ -154,7 +250,7 @@ export default function App() {
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
               <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-emerald-500/15 text-[10px] font-semibold text-emerald-300">G</span>
-              <span className="truncate text-[11px]">{acc?.email || acc?.error || 'account unavailable'}</span>
+              <span className="truncate text-[11px]">{acc?.email ? maskEmail(acc.email) : (acc?.error || 'account unavailable')}</span>
             </div>
             <span className="shrink-0 text-[10px] muted">{acc && acc.quotaTotal > 0 ? `${fmt(acc.quotaFree)} free` : ''}</span>
           </div>
@@ -259,7 +355,7 @@ export default function App() {
         {tab === 'health' && (
           <div className="card p-3">
             <ul className="space-y-2 text-[11px]">
-              <li className="flex justify-between"><span className="muted">Drive account</span><span className="max-w-[220px] truncate">{acc?.email || '—'}</span></li>
+              <li className="flex justify-between"><span className="muted">Drive account</span><span className="max-w-[220px] truncate">{acc?.email ? maskEmail(acc.email) : '—'}</span></li>
               <li className="flex justify-between"><span className="muted">Storage used</span><span>{acc && acc.quotaTotal > 0 ? `${fmt(acc.quotaUsed)} / ${fmt(acc.quotaTotal)}` : '—'}</span></li>
               <li className="flex justify-between"><span className="muted">rclone process</span><span>{status?.running ? (status.paused ? 'paused' : `pid ${status.pid}`) : 'detenido'}</span></li>
               <li className="flex justify-between"><span className="muted">Errors (log)</span><span className={status && status.errors > 0 ? 'text-red-300' : ''}>{status?.errors ?? 0}</span></li>
@@ -268,6 +364,80 @@ export default function App() {
               <li className="flex justify-between"><span className="muted">Mode</span><span>push only (no two-way)</span></li>
               {acc?.error && <li className="text-[10px] text-red-300">cuenta: {acc.error}</li>}
             </ul>
+          </div>
+        )}
+
+        {tab === 'settings' && draft && config && (
+          <div className="space-y-3">
+            <div className="card p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[11px] font-medium">Mirror</span>
+                <div className="flex gap-1">
+                  <button onClick={addMirror} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-card)] px-2 py-1 text-[10px] hover:bg-[var(--color-muted)]">+ Add</button>
+                  <button onClick={deleteMirror} disabled={config.mirrors.length < 2}
+                    className="rounded-lg border border-[var(--color-border)] bg-[var(--color-card)] px-2 py-1 text-[10px] hover:bg-[var(--color-muted)] disabled:opacity-40">Delete</button>
+                </div>
+              </div>
+              <select value={draft.id} onChange={(e) => selectMirror(e.target.value)}
+                className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-muted)]/40 px-2 py-1.5 text-[11px] outline-none">
+                {config.mirrors.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
+              </select>
+
+              <div className="mt-2 space-y-2">
+                <Field label="Name" value={draft.name} onChange={(v) => setDraft({ ...draft, name: v })} />
+                <label className="block">
+                  <span className="mb-0.5 block text-[9px] uppercase tracking-wide muted">rclone account (remote)</span>
+                  <select value={draft.remoteName} onChange={(e) => setDraft({ ...draft, remoteName: e.target.value })}
+                    className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-muted)]/40 px-2 py-1.5 text-[11px] outline-none">
+                    {remotes.length === 0 && <option value={draft.remoteName}>{draft.remoteName}</option>}
+                    {remotes.map((r) => <option key={r.name} value={r.name}>{r.name} ({r.type})</option>)}
+                  </select>
+                </label>
+                <Field label="Local root" value={draft.root} onChange={(v) => setDraft({ ...draft, root: v })} placeholder="/home/you/sync" />
+                <Field label="Remote dir" value={draft.remoteDir} onChange={(v) => setDraft({ ...draft, remoteDir: v })} placeholder="gdrive:backup" />
+                <Field label="Filter file (optional)" value={draft.filter} onChange={(v) => setDraft({ ...draft, filter: v })} placeholder="/home/you/sync/ignore.txt" />
+                <Field label="Sync script (optional)" value={draft.script} onChange={(v) => setDraft({ ...draft, script: v })} placeholder="/home/you/sync/sync.sh" />
+                <Field label="Log file" value={draft.log} onChange={(v) => setDraft({ ...draft, log: v })} />
+                <Field label="Cache file" value={draft.cache} onChange={(v) => setDraft({ ...draft, cache: v })} />
+                <Field label="Refresh TTL (seconds)" value={String(draft.ttlSeconds)} onChange={(v) => setDraft({ ...draft, ttlSeconds: Number(v) || 900 })} />
+                <label className="block">
+                  <span className="mb-0.5 flex items-center justify-between text-[9px] uppercase tracking-wide muted">
+                    <span>Folders to measure (space or comma separated)</span>
+                    <button onClick={detectFolders} className="rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[9px] normal-case hover:bg-[var(--color-muted)]">detect</button>
+                  </span>
+                  <textarea value={draft.folders.join(' ')} rows={3}
+                    onChange={(e) => setDraft({ ...draft, folders: e.target.value.split(/[\s,]+/).filter(Boolean) })}
+                    className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-muted)]/40 px-2 py-1 text-[11px] outline-none focus:border-emerald-500/50" />
+                </label>
+              </div>
+
+              <button onClick={() => saveMirror()}
+                className="mt-3 w-full rounded-lg border border-emerald-500/30 bg-emerald-500/15 py-1.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20">
+                {saved === 'saved' ? 'Saved ✓' : 'Save mirror'}
+              </button>
+            </div>
+
+            <div className="card p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[11px] font-medium">rclone accounts</span>
+                <button onClick={loadRemotes} className="rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[9px] hover:bg-[var(--color-muted)]">reload</button>
+              </div>
+              <ul className="space-y-1.5 text-[11px]">
+                {remotes.map((r) => (
+                  <li key={r.name} className="flex items-center justify-between gap-2">
+                    <span className="truncate">{r.name} <span className="muted text-[9px]">{r.type}</span></span>
+                    <span className="shrink-0 text-[9px] muted">
+                      {r.quotaTotal > 0 ? `${fmt(r.quotaUsed)} / ${fmt(r.quotaTotal)}` : r.error ? 'error' : ''}
+                    </span>
+                  </li>
+                ))}
+                {remotes.length === 0 && <li className="muted text-[10px]">No remotes found in rclone.conf.</li>}
+              </ul>
+              <p className="mt-2 text-[9px] leading-4 muted">
+                Add an account in a terminal: <code>rclone config</code> → <code>n</code> (new remote) → <code>drive</code> → authorize in the browser. Then press reload and select it in the mirror above.
+              </p>
+            </div>
+            <p className="text-[9px] muted">Config file: ~/.config/rclone-mirror-dashboard/config.json (env vars act as defaults).</p>
           </div>
         )}
       </main>

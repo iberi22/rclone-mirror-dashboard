@@ -7,6 +7,29 @@
 #      SYNC_FOLDERS (optional; auto-detected top-level dirs when empty),
 #      SYNC_CACHE, SYNC_LOCK
 set -u
+# Config file (written by the panel) wins over env: use the active mirror.
+CFG=${SYNC_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rclone-mirror-dashboard/config.json}
+if [ -f "$CFG" ]; then
+  eval "$(python3 - "$CFG" <<'PYCFG'
+import json, sys
+try:
+    c = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit()
+ms = c.get("mirrors") or []
+m = next((x for x in ms if x.get("id") == c.get("active")), ms[0] if ms else {})
+def emit(k, v):
+    if v:
+        print(f"{k}='{str(v).replace(chr(39), chr(39)+chr(92)+chr(39)+chr(39))}'")
+emit("SYNC_ROOT", m.get("root"))
+emit("SYNC_REMOTE_DIR", m.get("remoteDir"))
+emit("SYNC_FILTER", m.get("filter"))
+emit("SYNC_CACHE", m.get("cache"))
+emit("SYNC_FOLDERS", ",".join(m.get("folders") or []))
+PYCFG
+)"
+fi
+
 BASE=${SYNC_ROOT:?SYNC_ROOT must point to the local tree}
 REMOTE=${SYNC_REMOTE_DIR:-gdrive:}
 FILTER=${SYNC_FILTER:-}
@@ -16,7 +39,11 @@ TTL=${SYNC_TTL:-900}
 mkdir -p "$(dirname "$CACHE")"
 
 if [ -n "${SYNC_FOLDERS:-}" ]; then
-  read -r -a FOLDERS <<< "$SYNC_FOLDERS"
+  if [[ "$SYNC_FOLDERS" == *","* ]]; then
+    IFS=',' read -r -a FOLDERS <<< "$SYNC_FOLDERS"
+  else
+    read -r -a FOLDERS <<< "$SYNC_FOLDERS"
+  fi
 else
   mapfile -t FOLDERS < <(find "$BASE" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort)
 fi
