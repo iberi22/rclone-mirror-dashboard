@@ -133,8 +133,10 @@ Inside the bar object of `~/.config/waybar/config`:
 }
 ```
 
-`⇅ 92%` = overall mirrored bytes; hover = per-folder breakdown; click = open
-the floating panel; right-click = recompute.
+`⇅ 100% ·+549M` = % of your local bytes already in Drive, followed by bytes
+that exist only in Drive (amber above 100 MB); `?N` = folders rclone could not
+measure; hover = per-folder breakdown with "faltan X"; click = open the
+floating panel; right-click = recompute.
 
 ### Hyprland
 
@@ -227,7 +229,8 @@ rm -f ~/.config/systemd/user/rclone-mirror-dashboard.service
 | colors washed out | Chrome 156 + Wayland color bug: the launcher already passes `--disable-features=WaylandWpColorManagerV1 --force-color-profile=srgb` |
 | Chrome offers translation | serve the page with `<html lang="es">` (already) and keep `Translate` disabled |
 | window tiled | reload Hyprland; class rules must match `chrome-127.0.0.1__-Default` |
-| 100% with missing bytes | update to the current version (old formula summed remote/local) |
+| `?` instead of a % | rclone could not measure that folder (permissions, network, timeout); run `rclone size <folder>` with the same `--filter-from` |
+| `·+XXXM` in amber | bytes that exist only in Drive (excluded paths); delete them in Drive if you want a 0-drift mirror |
 | account shows an error | `rclone.conf` token expired → `rclone config reconnect gdrive:` |
 | port in use | set `SYNC_DASH_ADDR`/`SYNC_PORT` to another port |
 | panel empty | `rclone-mirror-dashboard refresh` or wait for the 15-min refresh |

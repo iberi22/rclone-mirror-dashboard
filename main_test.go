@@ -28,7 +28,8 @@ func TestStatusMath(t *testing.T) {
 	writeCache(t, `{
 	  "a": {"local": 100, "remote": 50},
 	  "b": {"local": 100, "remote": 150},
-	  "c": {"local": 0, "remote": 10}
+	  "c": {"local": 0, "remote": 10},
+	  "d": {"local": null, "remote": 5}
 	}`)
 	st := buildStatus()
 	if st.Overall != 75 {
@@ -47,12 +48,20 @@ func TestStatusMath(t *testing.T) {
 	if by["b"].Pct != 100 || by["b"].Extra != 50 || by["b"].Missing != 0 {
 		t.Fatalf("b: %+v", by["b"])
 	}
-	if by["c"].Pct != 100 {
+	// local=0 with data only in Drive is drift, not success.
+	if by["c"].Pct != 0 || by["c"].Extra != 10 {
 		t.Fatalf("c: %+v", by["c"])
 	}
-	// worst first
-	if st.Folders[0].Name != "a" {
+	// A null measurement (rclone failed) must not be reported as 0 bytes / 100%.
+	if !by["d"].Unmeasured || by["d"].Pct != -1 {
+		t.Fatalf("d: %+v", by["d"])
+	}
+	// worst measured first, unmeasured last
+	if st.Folders[0].Name != "c" {
 		t.Fatalf("folders not sorted worst-first: %v", st.Folders)
+	}
+	if last := st.Folders[len(st.Folders)-1]; last.Name != "d" {
+		t.Fatalf("unmeasured folder should sort last: %v", st.Folders)
 	}
 }
 

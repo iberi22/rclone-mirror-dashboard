@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
-type Folder = { name: string; local: number; remote: number; pct: number; missing: number; extra: number }
+type Folder = { name: string; local: number; remote: number; pct: number; missing: number; extra: number; unmeasured?: boolean }
 type Account = { email: string; quotaUsed: number; quotaTotal: number; quotaFree: number; error?: string }
 type Status = {
   overall: number
@@ -36,6 +36,7 @@ function maskEmail(email: string) {
 }
 
 function barColor(pct: number) {
+  if (pct < 0) return 'var(--color-muted-foreground)'
   return pct >= 99 ? 'var(--color-accent)' : pct >= 80 ? 'var(--color-warn)' : 'var(--color-bad)'
 }
 
@@ -227,7 +228,7 @@ export default function App() {
 
   const folders = useMemo(() => status?.folders ?? [], [status])
   const done = folders.filter((f) => f.pct >= 99).length
-  const worst = useMemo(() => [...folders].sort((a, b) => a.pct - b.pct)[0], [folders])
+  const worst = useMemo(() => folders.filter((f) => !f.unmeasured).sort((a, b) => a.pct - b.pct)[0], [folders])
   const acc = status?.account
   const quotaPct = acc && acc.quotaTotal > 0 ? Math.round((100 * acc.quotaUsed) / acc.quotaTotal) : 0
 
@@ -342,12 +343,12 @@ export default function App() {
                 <article key={f.name} className="card px-3 py-2.5">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="font-medium">{f.name}</span>
-                    <span className="tabular-nums">{f.pct}%</span>
+                    <span className="tabular-nums">{f.unmeasured ? '?' : `${f.pct}%`}</span>
                   </div>
-                  <div className="bar mt-1.5"><span style={{ width: `${Math.min(100, f.pct)}%`, background: barColor(f.pct) }} /></div>
+                  <div className="bar mt-1.5"><span style={{ width: `${f.unmeasured ? 0 : Math.min(100, f.pct)}%`, background: barColor(f.pct) }} /></div>
                   <div className="mt-1 flex justify-between text-[9px] muted">
                     <span>{fmt(f.remote)} / {fmt(f.local)}</span>
-                    <span>{f.missing > 0 ? `missing ${fmt(f.missing)}` : f.extra > 0 ? `+${fmt(f.extra)} extra in Drive` : 'up to date'}</span>
+                    <span>{f.unmeasured ? 'not measured' : f.missing > 0 ? `missing ${fmt(f.missing)}` : f.extra > 0 ? `+${fmt(f.extra)} extra in Drive` : 'up to date'}</span>
                   </div>
                 </article>
               ))}
@@ -366,12 +367,12 @@ export default function App() {
               <article key={f.name} className="card px-3 py-2.5">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="font-medium">{f.name}</span>
-                  <span className="tabular-nums">{f.pct}%</span>
+                  <span className="tabular-nums">{f.unmeasured ? '?' : `${f.pct}%`}</span>
                 </div>
-                <div className="bar mt-1.5"><span style={{ width: `${Math.min(100, f.pct)}%`, background: barColor(f.pct) }} /></div>
+                <div className="bar mt-1.5"><span style={{ width: `${f.unmeasured ? 0 : Math.min(100, f.pct)}%`, background: barColor(f.pct) }} /></div>
                 <div className="mt-1 flex justify-between text-[9px] muted">
                   <span>{fmt(f.remote)} / {fmt(f.local)}</span>
-                  <span>{f.missing > 0 ? `missing ${fmt(f.missing)}` : f.extra > 0 ? `+${fmt(f.extra)} extra in Drive` : 'up to date'}</span>
+                  <span>{f.unmeasured ? 'not measured' : f.missing > 0 ? `missing ${fmt(f.missing)}` : f.extra > 0 ? `+${fmt(f.extra)} extra in Drive` : 'up to date'}</span>
                 </div>
               </article>
             ))}

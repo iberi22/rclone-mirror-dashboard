@@ -6,6 +6,11 @@
 # Env: SYNC_ROOT (required), SYNC_REMOTE_DIR (default gdrive:), SYNC_FILTER (optional),
 #      SYNC_FOLDERS (optional; auto-detected top-level dirs when empty),
 #      SYNC_CACHE, SYNC_LOCK
+#
+# 2026-12-05: metric fix. A folder's % is coverage of LOCAL data
+# (min(remote,local)/local). Bytes that exist only in Drive are reported
+# separately as "extra" and never inflate the %. A failed measurement is
+# stored as null and shown as "?", never silently as 0 / 100%.
 set -u
 # Config file (written by the panel) wins over env: use the active mirror.
 CFG=${SYNC_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rclone-mirror-dashboard/config.json}
@@ -48,22 +53,39 @@ else
   mapfile -t FOLDERS < <(find "$BASE" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort)
 fi
 
+# Bytes for a path, or the literal null when rclone fails. Never 0 on error:
+# a silent 0 used to make the panel paint an unmeasured folder as 100%.
+measure() {
+  local out
+  if out=$(rclone size "$@" --json --stats 0 2>/dev/null); then
+    printf '%s' "$out" | python3 -c 'import json,sys
+try:
+    print(int(json.load(sys.stdin).get("bytes", 0)))
+except Exception:
+    print("null")' 2>/dev/null || echo null
+  else
+    echo null
+  fi
+}
+
 refresh() {
   exec 9>"$LOCK"
   flock -n 9 || exit 0
   tmp=$(mktemp)
-  echo "{" > "$tmp"
-  first=1
-  for d in "${FOLDERS[@]}"; do
-    loc_args=("$BASE/$d")
-    [ -n "$FILTER" ] && [ -f "$FILTER" ] && loc_args+=(--filter-from "$FILTER")
-    loc=$(rclone size "${loc_args[@]}" --json --stats 0 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("bytes",0))' 2>/dev/null || echo 0)
-    rem=$(rclone size "${REMOTE%/}/$d" --json --stats 0 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("bytes",0))' 2>/dev/null || echo 0)
-    [ $first -eq 0 ] && echo "," >> "$tmp"
-    first=0
-    printf '  "%s": {"local": %s, "remote": %s}' "$d" "$loc" "$rem" >> "$tmp"
-  done
-  echo "}" >> "$tmp"
+  {
+    echo "{"
+    first=1
+    for d in "${FOLDERS[@]}"; do
+      loc_args=("$BASE/$d")
+      [ -n "$FILTER" ] && [ -f "$FILTER" ] && loc_args+=(--filter-from "$FILTER")
+      loc=$(measure "${loc_args[@]}")
+      rem=$(measure "${REMOTE%/}/$d")
+      [ $first -eq 0 ] && echo ","
+      first=0
+      printf '  "%s": {"local": %s, "remote": %s}' "$d" "$loc" "$rem"
+    done
+    echo "}"
+  } > "$tmp"
   mv "$tmp" "$CACHE"
 }
 
@@ -75,28 +97,60 @@ fi
 
 python3 - "$CACHE" <<'PY'
 import json, os, sys, datetime
+
 p = sys.argv[1]
 try:
     data = json.load(open(p))
 except Exception:
     print(json.dumps({"text": "\u21c5 \u2026", "tooltip": "Computing per-folder %\u2026", "class": "pending"}))
     sys.exit()
-tot_l = sum(v.get("local", 0) for v in data.values())
-tot_m = sum(min(v.get("remote", 0), v.get("local", 0)) for v in data.values())
-pct = round(100 * tot_m / tot_l) if tot_l else 0
+
+def human(n):
+    if n >= 1024 ** 3:
+        return "%.1fG" % (n / 1024 ** 3)
+    if n >= 1024 ** 2:
+        return "%.0fM" % (n / 1024 ** 2)
+    if n >= 1024:
+        return "%.0fK" % (n / 1024)
+    return "%dB" % n
+
+tot_l = tot_ok = extra_total = 0
+unmeasured = []
 lines = []
 for d, v in data.items():
-    l, r = v.get("local", 0), v.get("remote", 0)
-    pc = min(100, round(100 * r / l)) if l else 100
+    l, r = v.get("local"), v.get("remote")
+    if not isinstance(l, (int, float)) or not isinstance(r, (int, float)):
+        unmeasured.append(d)
+        lines.append("%-12s   ?   sin medir (rclone fallo)" % d)
+        continue
+    tot_l += l
+    tot_ok += min(l, r)
+    extra_total += max(0, r - l)
+    pc = min(100, round(100 * min(l, r) / l)) if l else (100 if r == 0 else 0)
     if l > r:
-        note = "missing %6.1f MB" % ((l - r) / 1048576)
+        note = "faltan %s" % human(l - r)
     elif r > l:
-        note = "+%6.1f MB extra" % ((r - l) / 1048576)
+        note = "extra %s (solo Drive)" % human(r - l)
     else:
-        note = "up to date"
-    lines.append(f"{d:<12} {pc:>3}%   {note}")
+        note = "al dia"
+    lines.append("%-12s %3d%%   %s" % (d, pc, note))
+
+pct = round(100 * tot_ok / tot_l) if tot_l else 0
+suffix = ""
+if extra_total >= 10 * 1024 ** 2:
+    suffix = " \u00b7+" + human(extra_total)
+if unmeasured:
+    suffix += " \u00b7?%d" % len(unmeasured)
 ts = datetime.datetime.fromtimestamp(os.path.getmtime(p)).strftime("%H:%M")
-tooltip = "%% mirrored per folder (updated %s)\n\n%s\n\nClick: open panel · Right-click: recalculate" % (ts, "\n".join(lines))
-cls = "ok" if pct >= 99 else ("warn" if pct >= 90 else "bad")
-print(json.dumps({"text": f"\u21c5 {pct}%", "tooltip": tooltip, "class": cls}))
+tooltip = ("%% espejado de tus datos locales (extra = huerfanos en Drive)\n"
+           "medido %s\n\n%s\n\nClick: abrir panel \u00b7 Click derecho: recalcular") % (ts, "\n".join(lines))
+if unmeasured:
+    cls = "bad"
+elif pct >= 99 and extra_total < 100 * 1024 ** 2:
+    cls = "ok"
+elif pct >= 90:
+    cls = "warn"
+else:
+    cls = "bad"
+print(json.dumps({"text": "\u21c5 %d%%%s" % (pct, suffix), "tooltip": tooltip, "class": cls}))
 PY

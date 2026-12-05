@@ -108,8 +108,10 @@ a filter file (if used) are required; the folder list lives in
 - **Window tiled instead of floating**: rules match the Chrome class; reload
   Hyprland after editing (`hyprctl reload`). The class is
   `chrome-127.0.0.1__-Default` (isolated profile).
-- **100% with missing bytes**: overall = Σmin(remote,local)/Σlocal; extra remote
-  files (pending deletion) never count as progress.
+- **`⇅ 100% ·+549M`**: the % is coverage of your local data
+  (Σmin(remote,local)/Σlocal). `·+549M` counts bytes that exist only in Drive
+  (orphans left by paths the filter excludes); they never raise the %. `?` means
+  rclone could not measure that folder — it is shown as unknown, never as 0.
 - **Port in use**: set `SYNC_DASH_ADDR=127.0.0.1:8789` in the unit.
 
 ## Connect a Google account (one button)

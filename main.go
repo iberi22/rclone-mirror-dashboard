@@ -27,9 +27,10 @@ type folder struct {
 	Name    string `json:"name"`
 	Local   int64  `json:"local"`
 	Remote  int64  `json:"remote"`
-	Pct     int    `json:"pct"`
-	Missing int64  `json:"missing"`
-	Extra   int64  `json:"extra"`
+	Pct        int   `json:"pct"`
+	Missing    int64 `json:"missing"`
+	Extra      int64 `json:"extra"`
+	Unmeasured bool  `json:"unmeasured,omitempty"`
 }
 
 type account struct {
@@ -333,23 +334,41 @@ func buildStatus() status {
 	st := status{Updated: time.Now().Unix(), MirrorID: m.ID, MirrorName: m.Name}
 
 	if raw, err := os.ReadFile(cachePath()); err == nil {
-		var m map[string]struct{ Local, Remote int64 }
+		// Pointers so a failed measurement (JSON null) is not mistaken for 0
+		// bytes. Pct -1 + Unmeasured tells the UI to show "?" instead of 100%.
+		var m map[string]struct{ Local, Remote *int64 }
 		if json.Unmarshal(raw, &m) == nil {
 			for name, v := range m {
-				f := folder{Name: name, Local: v.Local, Remote: v.Remote}
-				if v.Local > 0 {
-					f.Pct = int(min64(100, 100*v.Remote/v.Local))
-				} else {
-					f.Pct = 100
+				f := folder{Name: name}
+				if v.Local == nil || v.Remote == nil {
+					f.Pct = -1
+					f.Unmeasured = true
+					st.Folders = append(st.Folders, f)
+					continue
 				}
-				if v.Local > v.Remote {
-					f.Missing = v.Local - v.Remote
+				f.Local, f.Remote = *v.Local, *v.Remote
+				switch {
+				case f.Local > 0:
+					f.Pct = int(min64(100, 100*f.Remote/f.Local))
+				case f.Remote == 0:
+					f.Pct = 100
+				default:
+					// Nothing local, data only in Drive: everything is extra.
+					f.Pct = 0
+				}
+				if f.Local > f.Remote {
+					f.Missing = f.Local - f.Remote
 				} else {
-					f.Extra = v.Remote - v.Local
+					f.Extra = f.Remote - f.Local
 				}
 				st.Folders = append(st.Folders, f)
 			}
-			sort.Slice(st.Folders, func(i, j int) bool { return st.Folders[i].Pct < st.Folders[j].Pct })
+			sort.Slice(st.Folders, func(i, j int) bool {
+				if st.Folders[i].Unmeasured != st.Folders[j].Unmeasured {
+					return !st.Folders[i].Unmeasured
+				}
+				return st.Folders[i].Pct < st.Folders[j].Pct
+			})
 			var tl, tr, tm int64
 			for _, f := range st.Folders {
 				tl += f.Local
