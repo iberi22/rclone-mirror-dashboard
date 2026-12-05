@@ -85,6 +85,18 @@ cache:  ~/.cache/rclone-mirror-pct.json
 Everything is configurable (see §6). The filter file must exist; it is the
 list of excludes used by both the sync script and the size calculation.
 
+## Settings tab (runtime config)
+
+Everything is editable from the panel's **Settings** tab and persisted to
+`~/.config/rclone-mirror-dashboard/config.json` (env vars are defaults):
+
+- **Mirrors** — add, delete, select. Each mirror has its own rclone account
+  (remote), local root, remote dir, filter, sync script, log, cache, refresh TTL
+  and folder list (`detect` reads the local tree).
+- **Accounts** — lists every remote in `rclone.conf` with type and quota. New
+  accounts: `rclone config` → new remote → `drive` → authorize, then *reload*.
+- The dashboard, Waybar widget, CLI and MCP follow the **active mirror**.
+
 ## 4. Install
 
 ```bash
