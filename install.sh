@@ -36,6 +36,7 @@ install -m 755 scripts/rclone-mirror-pct "$HOME/.local/bin/rclone-mirror-pct"
 echo "==> launchers"
 cat > "$HOME/.local/bin/rclone-mirror-open" <<EOF
 #!/usr/bin/env bash
+rm -f "$HOME/.cache/rclone-mirror-chrome/Singleton"* 2>/dev/null
 exec "$CHROME" \\
   --user-data-dir="\$HOME/.cache/rclone-mirror-chrome" \\
   --app="http://127.0.0.1:$PORT" \\
