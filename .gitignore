@@ -1,0 +1,4 @@
+node_modules/
+swal-sync-dashboard
+*.log
+.DS_Store

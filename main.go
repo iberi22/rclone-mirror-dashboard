@@ -1,0 +1,437 @@
+package main
+
+import (
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+//go:embed dist
+var distFS embed.FS
+
+type folder struct {
+	Name    string `json:"name"`
+	Local   int64  `json:"local"`
+	Remote  int64  `json:"remote"`
+	Pct     int    `json:"pct"`
+	Missing int64  `json:"missing"`
+	Extra   int64  `json:"extra"`
+}
+
+type account struct {
+	Email      string `json:"email"`
+	QuotaUsed  int64  `json:"quotaUsed"`
+	QuotaTotal int64  `json:"quotaTotal"`
+	QuotaFree  int64  `json:"quotaFree"`
+	Error      string `json:"error,omitempty"`
+}
+
+type status struct {
+	Overall int      `json:"overall"`
+	Folders []folder `json:"folders"`
+	Running bool     `json:"running"`
+	Paused  bool     `json:"paused"`
+	PID     int      `json:"pid"`
+	Updated int64    `json:"updated"`
+	Log     []string `json:"log"`
+	Errors  int      `json:"errors"`
+	Pending int64    `json:"pending"`
+	Account account  `json:"account"`
+}
+
+func home() string { h, _ := os.UserHomeDir(); return h }
+func cachePath() string {
+	if v := os.Getenv("SYNC_CACHE"); v != "" {
+		return v
+	}
+	return filepath.Join(home(), ".cache", "swal-sync-pct.json")
+}
+func logPath() string {
+	if v := os.Getenv("SYNC_LOG"); v != "" {
+		return v
+	}
+	return filepath.Join(home(), ".cache", "rclone-swal-full.log")
+}
+
+func rcloneSyncPID() int {
+	entries, _ := os.ReadDir("/proc")
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		args := strings.Split(string(b), "\x00")
+		if len(args) < 3 || !strings.HasSuffix(args[0], "rclone") {
+			continue
+		}
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, " sync ") && strings.Contains(joined, env("SYNC_ROOT", "proyectosSWAL")) {
+			return pid
+		}
+	}
+	return 0
+}
+
+func isPaused(pid int) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	s := string(b)
+	if i := strings.LastIndexByte(s, ')'); i >= 0 && i+2 < len(s) {
+		return s[i+2] == 'T'
+	}
+	return false
+}
+
+// ---- Drive account & quota (rclone token -> Drive API about) ----
+
+var (
+	accMu    sync.Mutex
+	accCache account
+	accAt    time.Time
+)
+
+type rcloneRemote struct {
+	Token        string
+	ClientID     string
+	ClientSecret string
+}
+
+func readGdrive() (rcloneRemote, error) {
+	var out rcloneRemote
+	b, err := os.ReadFile(filepath.Join(home(), ".config/rclone/rclone.conf"))
+	if err != nil {
+		return out, err
+	}
+	section := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.Trim(line, "[]")
+			continue
+		}
+		if section != "gdrive" {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		switch k {
+		case "token":
+			out.Token = v
+		case "client_id":
+			out.ClientID = v
+		case "client_secret":
+			out.ClientSecret = v
+		}
+	}
+	if out.Token == "" {
+		return out, fmt.Errorf("no token in rclone.conf")
+	}
+	return out, nil
+}
+
+func accessToken(r rcloneRemote) (string, error) {
+	var tok struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		Expiry       string `json:"expiry"`
+	}
+	if err := json.Unmarshal([]byte(r.Token), &tok); err != nil {
+		return "", err
+	}
+	if tok.AccessToken != "" {
+		return tok.AccessToken, nil
+	}
+	if tok.RefreshToken == "" || r.ClientID == "" {
+		return "", fmt.Errorf("token has no access/refresh token")
+	}
+	form := url.Values{
+		"client_id":     {r.ClientID},
+		"client_secret": {r.ClientSecret},
+		"refresh_token": {tok.RefreshToken},
+		"grant_type":    {"refresh_token"},
+	}
+	resp, err := http.PostForm("https://oauth2.googleapis.com/token", form)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", err
+	}
+	if out.AccessToken == "" {
+		return "", fmt.Errorf("refresh failed")
+	}
+	return out.AccessToken, nil
+}
+
+func driveAccount() account {
+	accMu.Lock()
+	defer accMu.Unlock()
+	if time.Since(accAt) < 10*time.Minute && accCache.Email != "" {
+		return accCache
+	}
+	acc := account{}
+	r, err := readGdrive()
+	if err != nil {
+		acc.Error = err.Error()
+		return acc
+	}
+	at, err := accessToken(r)
+	if err != nil {
+		acc.Error = err.Error()
+		return acc
+	}
+	req, _ := http.NewRequest("GET",
+		"https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName),storageQuota(limit,usage)",
+		nil)
+	req.Header.Set("Authorization", "Bearer "+at)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		acc.Error = err.Error()
+		return acc
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != 200 {
+		acc.Error = fmt.Sprintf("drive api %d: %.120s", resp.StatusCode, string(body))
+		return acc
+	}
+	var out struct {
+		User struct {
+			EmailAddress string `json:"emailAddress"`
+			DisplayName  string `json:"displayName"`
+		} `json:"user"`
+		StorageQuota struct {
+			Limit string `json:"limit"`
+			Usage string `json:"usage"`
+		} `json:"storageQuota"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		acc.Error = err.Error()
+		return acc
+	}
+	acc.Email = out.User.EmailAddress
+	acc.QuotaUsed, _ = strconv.ParseInt(out.StorageQuota.Usage, 10, 64)
+	acc.QuotaTotal, _ = strconv.ParseInt(out.StorageQuota.Limit, 10, 64)
+	if acc.QuotaTotal > 0 {
+		acc.QuotaFree = acc.QuotaTotal - acc.QuotaUsed
+	}
+	accCache, accAt = acc, time.Now()
+	return acc
+}
+
+func buildStatus() status {
+	st := status{Updated: time.Now().Unix()}
+
+	if raw, err := os.ReadFile(cachePath()); err == nil {
+		var m map[string]struct{ Local, Remote int64 }
+		if json.Unmarshal(raw, &m) == nil {
+			for name, v := range m {
+				f := folder{Name: name, Local: v.Local, Remote: v.Remote}
+				if v.Local > 0 {
+					f.Pct = int(min64(100, 100*v.Remote/v.Local))
+				} else {
+					f.Pct = 100
+				}
+				if v.Local > v.Remote {
+					f.Missing = v.Local - v.Remote
+				} else {
+					f.Extra = v.Remote - v.Local
+				}
+				st.Folders = append(st.Folders, f)
+			}
+			sort.Slice(st.Folders, func(i, j int) bool { return st.Folders[i].Pct < st.Folders[j].Pct })
+			var tl, tr, tm int64
+			for _, f := range st.Folders {
+				tl += f.Local
+				tr += min64(f.Remote, f.Local)
+				tm += f.Missing
+			}
+			if tl > 0 {
+				st.Overall = int(100 * tr / tl)
+			}
+			st.Pending = tm
+		}
+		if fi, err := os.Stat(cachePath()); err == nil {
+			st.Updated = fi.ModTime().Unix()
+		}
+	}
+
+	if pid := rcloneSyncPID(); pid > 0 {
+		st.Running = true
+		st.PID = pid
+		st.Paused = isPaused(pid)
+	}
+
+	if b, err := os.ReadFile(logPath()); err == nil {
+		lines := strings.Split(string(b), "\n")
+		start := len(lines) - 400
+		if start < 0 {
+			start = 0
+		}
+		var tail []string
+		for _, l := range lines[start:] {
+			l = strings.TrimSpace(l)
+			if l == "" {
+				continue
+			}
+			if strings.Contains(l, "ERROR") {
+				st.Errors++
+			}
+			tail = append(tail, trimLog(l))
+		}
+		if len(tail) > 40 {
+			tail = tail[len(tail)-40:]
+		}
+		st.Log = tail
+	}
+
+	st.Account = driveAccount()
+	return st
+}
+
+func trimLog(l string) string {
+	if len(l) > 20 && l[4] == '/' && l[7] == '/' {
+		l = l[11:]
+	}
+	l = strings.Replace(l, " INFO  : ", " ", 1)
+	l = strings.Replace(l, " ERROR : ", " ! ", 1)
+	return l
+}
+
+func act(action string) error {
+	switch action {
+	case "refresh":
+		cmd := exec.Command(env("SYNC_PCT_BIN", filepath.Join(home(), ".local/bin/swal-sync-pct")), "--refresh")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		return cmd.Start()
+	case "sync":
+		cmd := exec.Command("bash", env("SYNC_SCRIPT", filepath.Join(home(), "proyectosSWAL/scripts/sync-drive-full.sh")))
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		return cmd.Start()
+	case "close":
+		out, err := exec.Command("hyprctl", "clients", "-j").Output()
+		if err != nil {
+			return err
+		}
+		var wins []struct {
+			Address string `json:"address"`
+			Title   string `json:"title"`
+		}
+		if err := json.Unmarshal(out, &wins); err != nil {
+			return err
+		}
+		for _, w := range wins {
+			if strings.Contains(w.Title, "SWAL") {
+				return exec.Command("hyprctl", "dispatch", "closewindow", "address:"+w.Address).Run()
+			}
+		}
+		return fmt.Errorf("panel window not found")
+	case "pause", "resume":
+		pid := rcloneSyncPID()
+		if pid == 0 {
+			return fmt.Errorf("no sync running")
+		}
+		sig := syscall.SIGSTOP
+		if action == "resume" {
+			sig = syscall.SIGCONT
+		}
+		return syscall.Kill(pid, sig)
+	}
+	return fmt.Errorf("unknown action %q", action)
+}
+
+func main() {
+	args := os.Args[1:]
+	if len(args) > 0 {
+		switch args[0] {
+		case "mcp", "--mcp":
+			os.Exit(runMCP())
+		case "serve":
+			// fall through to the web server
+		case "status":
+			cliStatus(len(args) > 1 && args[1] == "--json")
+			return
+		case "folders":
+			cliFolders()
+			return
+		case "folder":
+			if len(args) < 2 {
+				fmt.Fprintln(os.Stderr, "usage: swal-sync-dashboard folder <name>")
+				os.Exit(2)
+			}
+			cliFolder(args[1])
+			return
+		case "refresh", "sync", "pause", "resume", "close":
+			cliAction(args[0])
+			return
+		default:
+			usage()
+			return
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		json.NewEncoder(w).Encode(buildStatus())
+	})
+	mux.HandleFunc("/api/action", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", 405)
+			return
+		}
+		var body struct{ Action string `json:"action"` }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad json", 400)
+			return
+		}
+		if err := act(body.Action); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		w.Header().Set("content-type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+	sub, _ := fs.Sub(distFS, "dist")
+	mux.Handle("/", http.FileServer(http.FS(sub)))
+
+	addr := "127.0.0.1:8788"
+	if v := os.Getenv("SYNC_DASH_ADDR"); v != "" {
+		addr = v
+	}
+	log.Printf("sync dashboard on http://%s", addr)
+	log.Fatal(http.ListenAndServe(addr, mux))
+}
+
+func min64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
+}

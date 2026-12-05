@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Waybar module: mirrored % per folder (filtered local vs gdrive:SWAL/tree/<folder>)
+# Usage: swal-sync-pct            -> Waybar JSON (cache; async refresh when stale)
+#        swal-sync-pct --refresh  -> recompute now (blocking)
+set -u
+BASE=${SYNC_ROOT:-$HOME/proyectosSWAL}
+FILTER=${SYNC_FILTER:-$BASE/drive-ignore.txt}
+CACHE=${SYNC_CACHE:-$HOME/.cache/swal-sync-pct.json}
+LOCK=${SYNC_LOCK:-$HOME/.cache/swal-sync-pct.lock}
+TTL=900
+read -r -a FOLDERS <<< "${SYNC_FOLDERS:-apps archivo synapse docs \"otras apps\" clientes cores periferia reviews externos tools}"
+mkdir -p "$HOME/.cache"
+
+refresh() {
+  exec 9>"$LOCK"
+  flock -n 9 || exit 0
+  tmp=$(mktemp)
+  echo "{" > "$tmp"
+  first=1
+  for d in "${FOLDERS[@]}"; do
+    loc=$(rclone size "$BASE/$d" --filter-from "$FILTER" --json --stats 0 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("bytes",0))' 2>/dev/null || echo 0)
+    rem=$(rclone size "gdrive:SWAL/tree/$d" --json --stats 0 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("bytes",0))' 2>/dev/null || echo 0)
+    [ $first -eq 0 ] && echo "," >> "$tmp"
+    first=0
+    printf '  "%s": {"local": %s, "remote": %s}' "$d" "$loc" "$rem" >> "$tmp"
+  done
+  echo "}" >> "$tmp"
+  mv "$tmp" "$CACHE"
+}
+
+if [ "${1:-}" = "--refresh" ]; then refresh; exit 0; fi
+
+if [ ! -f "$CACHE" ] || [ $(( $(date +%s) - $(stat -c %Y "$CACHE") )) -gt $TTL ]; then
+  setsid nohup "$0" --refresh >/dev/null 2>&1 &
+fi
+
+python3 - "$CACHE" <<'PY'
+import json, os, sys, datetime
+p = sys.argv[1]
+try:
+    data = json.load(open(p))
+except Exception:
+    print(json.dumps({"text": "\u21c5 \u2026", "tooltip": "Computing per-folder %\u2026", "class": "pending"}))
+    sys.exit()
+tot_l = sum(v.get("local", 0) for v in data.values())
+tot_m = sum(min(v.get("remote", 0), v.get("local", 0)) for v in data.values())
+pct = round(100 * tot_m / tot_l) if tot_l else 0
+lines = []
+for d, v in data.items():
+    l, r = v.get("local", 0), v.get("remote", 0)
+    pc = min(100, round(100 * r / l)) if l else 100
+    if l > r:
+        note = "missing %6.1f MB" % ((l - r) / 1048576)
+    elif r > l:
+        note = "+%6.1f MB extra" % ((r - l) / 1048576)
+    else:
+        note = "up to date"
+    lines.append(f"{d:<12} {pc:>3}%   {note}")
+ts = datetime.datetime.fromtimestamp(os.path.getmtime(p)).strftime("%H:%M")
+tooltip = "%% mirrored per folder (updated %s)\n\n%s\n\nClick: open panel · Right-click: recalculate" % (ts, "\n".join(lines))
+cls = "ok" if pct >= 99 else ("warn" if pct >= 90 else "bad")
+print(json.dumps({"text": f"\u21c5 {pct}%", "tooltip": tooltip, "class": cls}))
+PY
