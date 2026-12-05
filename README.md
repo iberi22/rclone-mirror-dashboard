@@ -126,6 +126,14 @@ Settings → **rclone accounts** → type a name → **Connect Google**:
 The panel shows the waiting state with an "Open Google consent" link and a
 cancel button. No terminal needed.
 
+Each account row has a **reconnect** button that re-runs the same flow and
+updates the existing remote's token (useful while the OAuth app is in Testing
+mode, where Google expires refresh tokens every ~7 days).
+
+> **Always-on tokens**: publish the OAuth app (Auth Platform → Publish). Google
+> requires an authorized domain **verified in Search Console**; a domain you own
+> (not github.com). Once published, tokens no longer expire weekly.
+
 ## Settings (mirrors & accounts)
 
 The **Settings** tab edits everything at runtime (persisted to

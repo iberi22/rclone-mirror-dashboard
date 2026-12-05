@@ -145,6 +145,16 @@ export default function App() {
     return j
   }, [loadRemotes])
 
+  const startConnectFor = async (name: string, mode: 'create' | 'update' = 'create') => {
+    const r = await fetch('/api/connect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, mode }) })
+    if (!r.ok) { setConn({ state: 'error', name, url: '', message: await r.text(), started: Date.now() }); return }
+    setConn(await r.json())
+    const t = setInterval(async () => {
+      const j = await pollConnect()
+      if (j.state !== 'waiting') clearInterval(t)
+    }, 2000)
+  }
+
   const startConnect = async () => {
     const name = (connName || 'gdrive-new').trim()
     const r = await fetch('/api/connect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) })
@@ -478,8 +488,12 @@ export default function App() {
                 {remotes.map((r) => (
                   <li key={r.name} className="flex items-center justify-between gap-2">
                     <span className="truncate">{r.name} <span className="muted text-[9px]">{r.type}</span></span>
-                    <span className="shrink-0 text-[9px] muted">
+                    <span className="flex shrink-0 items-center gap-1.5 text-[9px] muted">
                       {r.quotaTotal > 0 ? `${fmt(r.quotaUsed)} / ${fmt(r.quotaTotal)}` : r.error ? 'error' : ''}
+                      {r.type === 'drive' && (
+                        <button onClick={() => startConnectFor(r.name, 'update')} title="Re-authorize this account (one click)"
+                          className="rounded border border-[var(--color-border)] px-1 py-0.5 text-[9px] hover:bg-[var(--color-muted)]">reconnect</button>
+                      )}
                     </span>
                   </li>
                 ))}

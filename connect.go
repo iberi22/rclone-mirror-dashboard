@@ -20,6 +20,7 @@ import (
 // the remote from the returned token. The token never leaves the machine.
 
 type ConnectJob struct {
+	Mode    string `json:"mode"`
 	State   string `json:"state"` // idle | waiting | done | error | cancelled
 	Name    string `json:"name"`
 	URL     string `json:"url"`
@@ -62,7 +63,7 @@ func setJob(f func(*ConnectJob)) {
 
 var validRemote = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
-func startConnect(name string) error {
+func startConnect(name, mode string) error {
 	name = strings.TrimSpace(name)
 	if !validRemote.MatchString(name) {
 		return fmt.Errorf("invalid remote name (letters, digits, - and _ only)")
@@ -72,13 +73,14 @@ func startConnect(name string) error {
 		connMu.Unlock()
 		return fmt.Errorf("a connection is already in progress")
 	}
-	connJob = ConnectJob{State: "waiting", Name: name, Message: "starting rclone authorize", Started: time.Now().Unix()}
+	if mode != "update" { mode = "create" }
+	connJob = ConnectJob{Mode: mode, State: "waiting", Name: name, Message: "starting rclone authorize", Started: time.Now().Unix()}
 	connMu.Unlock()
-	go runConnect(name)
+	go runConnect(name, mode)
 	return nil
 }
 
-func runConnect(name string) {
+func runConnect(name, mode string) {
 	args := []string{"authorize", "drive"}
 	// reuse the existing client id/secret when available (own OAuth client)
 	if r, err := readGdrive("gdrive"); err == nil && r.ClientID != "" {
@@ -158,7 +160,11 @@ func runConnect(name string) {
 		return
 	}
 
-	create := []string{"config", "create", name, "drive", "token", token, "scope", "drive"}
+	verb := "create"
+	if mode == "update" {
+		verb = "update"
+	}
+	create := []string{"config", verb, name, "drive", "token", token, "scope", "drive"}
 	if r, err := readGdrive("gdrive"); err == nil && r.ClientID != "" {
 		create = append(create, "client_id", r.ClientID, "client_secret", r.ClientSecret)
 	}
@@ -170,7 +176,7 @@ func runConnect(name string) {
 		}
 		setJob(func(j *ConnectJob) { j.State, j.Message = "error", "creating remote: " + msg })
 	} else {
-		setJob(func(j *ConnectJob) { j.State = "done"; j.Message = "connected " + j.Name; j.URL = "" })
+		setJob(func(j *ConnectJob) { j.State = "done"; j.Message = map[bool]string{true: "reconnected " + j.Name, false: "connected " + j.Name}[j.Mode == "update"]; j.URL = "" })
 	}
 	connMu.Lock()
 	connCmd = nil
@@ -216,12 +222,12 @@ func handleConnectStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST only", 405)
 		return
 	}
-	var body struct{ Name string `json:"name"` }
+	var body struct{ Name string `json:"name"`; Mode string `json:"mode"` }
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "bad json", 400)
 		return
 	}
-	if err := startConnect(body.Name); err != nil {
+	if err := startConnect(body.Name, body.Mode); err != nil {
 		http.Error(w, err.Error(), 400)
 		return
 	}
