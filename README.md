@@ -27,7 +27,7 @@ MCP/RC; humans watch the numbers.
 React + Tailwind (shadcn tokens, embedded in the Go binary)
         │  /api/status, /api/action
 Go API (stdlib only, ~1 file)  ── reads ──▶ ~/.cache/rclone-mirror-pct.json   (sizes per folder)
-        │                                 ~/.cache/rclone-swal-full.log  (activity)
+        │                                 ~/.cache/rclone-sync-loop.log  (activity)
         │                                 /proc (rclone pid, paused state)
         │                                 rclone.conf → Drive API (account, quota)
         └─ serves dist/ (embedded) on 127.0.0.1:8788
@@ -112,6 +112,12 @@ a filter file (if used) are required; the folder list lives in
   bytes) is identical: Σmin/Σmax. Orphans left by paths the filter excludes
   lower it and are also shown as `·+549M`. `?` means rclone could not measure
   that folder — it is shown as unknown, never as 0 or 100%.
+- **Orphans never disappear on their own**: `rclone sync --filter-from` applies
+  the filter to *both* sides, so a file excluded *after* it was uploaded becomes
+  invisible to rclone and cannot be deleted by sync. Run `rclone-orphans plan`
+  to list them (`.wrangler` is kept by default) and `rclone-orphans run` to
+  delete them. Never point `SYNC_LOG` at a log the loop does not write to, or
+  the Activity tab and the error counter go stale.
 - **Port in use**: set `SYNC_DASH_ADDR=127.0.0.1:8789` in the unit.
 
 ## Connect a Google account (one button)
