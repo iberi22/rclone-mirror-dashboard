@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
-type Folder = { name: string; local: number; remote: number; pct: number; missing: number; extra: number; unmeasured?: boolean }
+type Folder = {
+  name: string; local: number; remote: number; pct: number; missing: number; extra: number; unmeasured?: boolean
+  lastSync: number; pending: boolean; pendingKnown: boolean; measured: number; stale: boolean
+}
+type Loop = { phase: 'idle' | 'full' | 'changes'; nextFull: number; tick: number; updated: number; alive: boolean }
 type Account = { email: string; quotaUsed: number; quotaTotal: number; quotaFree: number; error?: string }
 type Status = {
   overall: number
@@ -15,6 +19,8 @@ type Status = {
   account: Account
   mirrorId: string
   mirrorName: string
+  pendingFolders: string[] | null
+  loop?: Loop
 }
 
 const GB = 1073741824
@@ -25,6 +31,47 @@ function fmt(bytes: number) {
   return `${(bytes / MB).toFixed(1)} MB`
 }
 
+
+function hhmm(epoch: number) {
+  return epoch > 0 ? new Date(epoch * 1000).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' }) : '—'
+}
+
+function ago(epoch: number) {
+  if (!epoch) return 'nunca'
+  const s = Math.max(0, Math.round(Date.now() / 1000 - epoch))
+  if (s < 90) return `hace ${s}s`
+  if (s < 5400) return `hace ${Math.round(s / 60)} min`
+  return `hace ${Math.round(s / 3600)} h`
+}
+
+// One status line per folder. Pending local changes win over the byte totals:
+// a folder can be "100%" by size and still have edited files not uploaded.
+function folderNote(f: Folder) {
+  if (f.pending) return 'se sube en el próximo minuto'
+  if (f.unmeasured) return 'not measured'
+  if (f.stale) return 'tamaños de antes del último sync'
+  if (f.missing > 0) return `missing ${fmt(f.missing)}`
+  if (f.extra > 0) return `+${fmt(f.extra)} extra in Drive`
+  return 'up to date'
+}
+
+function FolderCard({ f }: { f: Folder }) {
+  return (
+    <article className="card px-3 py-2.5">
+      <div className="flex items-center justify-between text-[11px]">
+        <span className="font-medium">{f.name}</span>
+        {f.pending
+          ? <Pill tone="warn">por subir</Pill>
+          : <span className="tabular-nums">{f.unmeasured ? '?' : `${f.pct}%`}</span>}
+      </div>
+      <div className="bar mt-1.5"><span style={{ width: `${f.unmeasured ? 0 : Math.min(100, f.pct)}%`, background: f.pending ? 'var(--color-warn)' : barColor(f.pct) }} /></div>
+      <div className="mt-1 flex justify-between text-[9px] muted">
+        <span>{fmt(f.remote)} / {fmt(f.local)} · sync {ago(f.lastSync)}</span>
+        <span className={f.pending ? 'text-amber-300' : ''}>{folderNote(f)}</span>
+      </div>
+    </article>
+  )
+}
 
 function maskEmail(email: string) {
   const at = email.indexOf('@')
@@ -40,12 +87,14 @@ function barColor(pct: number) {
   return pct >= 99 ? 'var(--color-accent)' : pct >= 80 ? 'var(--color-warn)' : 'var(--color-bad)'
 }
 
-function Ring({ value, size = 118 }: { value: number; size?: number }) {
+// With local changes not yet uploaded the byte % is not the truth (edits barely
+// move folder totals), so the ring shows how many folders are waiting instead.
+function Ring({ value, pending = 0, size = 118 }: { value: number; pending?: number; size?: number }) {
   const stroke = 9
   const r = (size - stroke) / 2
   const c = 2 * Math.PI * r
   const off = c - (Math.min(100, value) / 100) * c
-  const color = value >= 99 ? 'var(--color-accent)' : value >= 80 ? 'var(--color-warn)' : 'var(--color-bad)'
+  const color = pending > 0 ? 'var(--color-warn)' : value >= 99 ? 'var(--color-accent)' : value >= 80 ? 'var(--color-warn)' : 'var(--color-bad)'
   return (
     <div className="relative grid place-items-center" style={{ width: size, height: size }}>
       <svg width={size} height={size} className="-rotate-90">
@@ -55,8 +104,17 @@ function Ring({ value, size = 118 }: { value: number; size?: number }) {
           style={{ transition: 'stroke-dashoffset 800ms cubic-bezier(.2,.7,.2,1)' }} />
       </svg>
       <div className="absolute text-center">
-        <div className="text-[26px] font-semibold leading-none tracking-tight">{value}%</div>
-        <div className="mt-1 text-[10px] muted">mirrored</div>
+        {pending > 0 ? (
+          <>
+            <div className="text-[26px] font-semibold leading-none tracking-tight text-amber-300">↑{pending}</div>
+            <div className="mt-1 text-[10px] muted">{pending === 1 ? 'carpeta por subir' : 'carpetas por subir'}</div>
+          </>
+        ) : (
+          <>
+            <div className="text-[26px] font-semibold leading-none tracking-tight">{value}%</div>
+            <div className="mt-1 text-[10px] muted">mirrored</div>
+          </>
+        )}
       </div>
     </div>
   )
@@ -244,8 +302,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const folders = useMemo(() => status?.folders ?? [], [status])
-  const done = folders.filter((f) => f.pct >= 99).length
+  const folders = useMemo(() => [...(status?.folders ?? [])].sort((a, b) => Number(b.pending) - Number(a.pending)), [status])
+  const pendingNames = status?.pendingFolders ?? []
+  const done = folders.filter((f) => f.pct >= 99 && !f.pending).length
+  const loop = status?.loop
+  const loopLabel = !loop ? 'sin loop' : !loop.alive ? 'loop caído' : loop.phase === 'idle'
+    ? `espera · completo ${hhmm(loop.nextFull)}` : loop.phase === 'full' ? 'ciclo completo' : 'subiendo cambios'
   const worst = useMemo(() => folders.filter((f) => !f.unmeasured).sort((a, b) => a.pct - b.pct)[0], [folders])
   const acc = status?.account
   const quotaPct = acc && acc.quotaTotal > 0 ? Math.round((100 * acc.quotaUsed) / acc.quotaTotal) : 0
@@ -323,8 +385,10 @@ export default function App() {
         {/* Health strip */}
         <div className="mt-2 grid grid-cols-3 gap-1.5 text-[10px]">
           <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-muted)]/30 px-2 py-1.5">
-            <div className="muted">Process</div>
-            <div className="mt-0.5 font-medium">{status?.running ? (status.paused ? 'paused' : `pid ${status.pid}`) : 'detenido'}</div>
+            <div className="muted">Loop</div>
+            <div className={`mt-0.5 truncate font-medium ${loop && !loop.alive ? 'text-red-300' : ''}`} title={loop ? `busca cambios cada ${loop.tick}s` : ''}>
+              {status?.running ? (status.paused ? 'paused' : `sync pid ${status.pid}`) : loopLabel}
+            </div>
           </div>
           <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-muted)]/30 px-2 py-1.5">
             <div className="muted">Errors</div>
@@ -346,30 +410,21 @@ export default function App() {
         {tab === 'overview' && (
           <div className="space-y-3">
             <div className="card flex items-center gap-4 p-4">
-              <Ring value={status?.overall ?? 0} />
+              <Ring value={status?.overall ?? 0} pending={pendingNames.length} />
               <div className="min-w-0 flex-1">
                 <div className="text-[10px] muted">Pending upload</div>
-                <div className="text-[20px] font-semibold tracking-tight">{fmt(status?.pending ?? 0)}</div>
+                <div className="text-[20px] font-semibold tracking-tight">
+                  {pendingNames.length > 0 ? 'cambios locales' : fmt(status?.pending ?? 0)}
+                </div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   <Pill tone={done === folders.length ? 'ok' : 'warn'}>{done}/{folders.length} in sync</Pill>
-                  {worst && <Pill tone="info">worst: {worst.name} {worst.pct}%</Pill>}
+                  {pendingNames.length > 0 && <Pill tone="warn">sin subir: {pendingNames.join(', ')}</Pill>}
+                  {worst && pendingNames.length === 0 && <Pill tone="info">worst: {worst.name} {worst.pct}%</Pill>}
                 </div>
               </div>
             </div>
             <div className="space-y-2">
-              {folders.slice(0, 6).map((f) => (
-                <article key={f.name} className="card px-3 py-2.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-medium">{f.name}</span>
-                    <span className="tabular-nums">{f.unmeasured ? '?' : `${f.pct}%`}</span>
-                  </div>
-                  <div className="bar mt-1.5"><span style={{ width: `${f.unmeasured ? 0 : Math.min(100, f.pct)}%`, background: barColor(f.pct) }} /></div>
-                  <div className="mt-1 flex justify-between text-[9px] muted">
-                    <span>{fmt(f.remote)} / {fmt(f.local)}</span>
-                    <span>{f.unmeasured ? 'not measured' : f.missing > 0 ? `missing ${fmt(f.missing)}` : f.extra > 0 ? `+${fmt(f.extra)} extra in Drive` : 'up to date'}</span>
-                  </div>
-                </article>
-              ))}
+              {folders.slice(0, 6).map((f) => <FolderCard key={f.name} f={f} />)}
               {folders.length > 6 && (
                 <button onClick={() => setTab('folders')} className="w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-card)] py-2 text-[10px] muted hover:bg-[var(--color-muted)]">
                   view all {folders.length} folders
@@ -381,19 +436,7 @@ export default function App() {
 
         {tab === 'folders' && (
           <div className="space-y-2">
-            {folders.map((f) => (
-              <article key={f.name} className="card px-3 py-2.5">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-medium">{f.name}</span>
-                  <span className="tabular-nums">{f.unmeasured ? '?' : `${f.pct}%`}</span>
-                </div>
-                <div className="bar mt-1.5"><span style={{ width: `${f.unmeasured ? 0 : Math.min(100, f.pct)}%`, background: barColor(f.pct) }} /></div>
-                <div className="mt-1 flex justify-between text-[9px] muted">
-                  <span>{fmt(f.remote)} / {fmt(f.local)}</span>
-                  <span>{f.unmeasured ? 'not measured' : f.missing > 0 ? `missing ${fmt(f.missing)}` : f.extra > 0 ? `+${fmt(f.extra)} extra in Drive` : 'up to date'}</span>
-                </div>
-              </article>
-            ))}
+            {folders.map((f) => <FolderCard key={f.name} f={f} />)}
           </div>
         )}
 
@@ -413,6 +456,10 @@ export default function App() {
             <ul className="space-y-2 text-[11px]">
               <li className="flex justify-between"><span className="muted">Drive account</span><span className="max-w-[220px] truncate">{acc?.email ? maskEmail(acc.email) : '—'}</span></li>
               <li className="flex justify-between"><span className="muted">Storage used</span><span>{acc && acc.quotaTotal > 0 ? `${fmt(acc.quotaUsed)} / ${fmt(acc.quotaTotal)}` : '—'}</span></li>
+              <li className="flex justify-between"><span className="muted">Sync loop</span><span className={loop && !loop.alive ? 'text-red-300' : ''}>{loopLabel}</span></li>
+              <li className="flex justify-between"><span className="muted">Busca cambios</span><span>{loop ? `cada ${loop.tick}s` : '—'}</span></li>
+              <li className="flex justify-between"><span className="muted">Próximo ciclo completo</span><span>{loop ? hhmm(loop.nextFull) : '—'}</span></li>
+              <li className="flex justify-between"><span className="muted">Cambios sin subir</span><span className={pendingNames.length ? 'text-amber-300' : ''}>{pendingNames.length ? pendingNames.join(', ') : 'ninguno'}</span></li>
               <li className="flex justify-between"><span className="muted">rclone process</span><span>{status?.running ? (status.paused ? 'paused' : `pid ${status.pid}`) : 'detenido'}</span></li>
               <li className="flex justify-between"><span className="muted">Errors (log)</span><span className={status && status.errors > 0 ? 'text-red-300' : ''}>{status?.errors ?? 0}</span></li>
               <li className="flex justify-between"><span className="muted">Last measured</span><span>{status ? new Date(status.updated * 1000).toLocaleString('es-CL') : '—'}</span></li>
@@ -528,8 +575,8 @@ export default function App() {
       </main>
 
       <footer className="flex items-center justify-between text-[9px] muted">
-        <span>data: 15 min cache · real rclone</span>
-        <span>{status?.running ? 'sync running' : 'idle'}</span>
+        <span>tamaños: caché 15 min · cambios: tiempo real</span>
+        <span>{status?.running ? 'sync running' : loopLabel}</span>
       </footer>
     </div>
   )

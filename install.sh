@@ -26,7 +26,8 @@ pnpm install --silent
 pnpm build
 
 echo "==> building Go binary"
-go build -o rclone-mirror-dashboard .
+# -trimpath: no local filesystem paths inside the (committed, public) binary.
+go build -trimpath -ldflags="-s -w -buildid=" -o rclone-mirror-dashboard .
 
 echo "==> installing to $OPT"
 mkdir -p "$OPT" "$HOME/.local/bin"

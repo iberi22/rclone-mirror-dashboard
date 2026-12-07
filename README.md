@@ -33,9 +33,25 @@ Go API (stdlib only, ~1 file)  ── reads ──▶ ~/.cache/rclone-mirror-pct
         └─ serves dist/ (embedded) on 127.0.0.1:8788
 ```
 
-Sizes are produced by `rclone-mirror-pct --refresh` (rclone size per folder, local
-with `drive-ignore.txt`, remote from `${SYNC_REMOTE_DIR}/<folder>`), cached for
-15 min.
+Sizes are produced by `rclone-mirror-pct --refresh` (rclone size per folder, both
+local and remote measured with `drive-ignore.txt`, so files a newer filter excludes
+but `rclone sync` keeps in the remote do not count as drift), cached for 15 min.
+After each pass the sync loop re-measures only the folders it synced
+(`rclone-mirror-pct --refresh-folder <folder>...`).
+
+Byte totals cannot see edits that barely change a folder's size, so the panel
+also reads two exact signals left by the sync loop (`drive-sync-loop.sh`):
+
+- `~/.cache/rclone-sync-stamps/<folder>` (spaces as `_`): mtime = start of the
+  last successful pass. Any local file or directory newer than it (outside the
+  dirs the filter drops whole: `node_modules`, `.git`, `target`, `dist`, …) is
+  flagged as **pending upload** for that folder. Future-dated mtimes are ignored.
+- `~/.cache/rclone-sync-loop.state`: loop phase (`idle|full|changes`), next full
+  cycle and scan interval. Override paths with `SYNC_STAMPS` / `SYNC_STATE`.
+
+The loop scans for changes every 60 s (`SYNC_TICK`) and syncs only the folders
+that changed; a full pass of every folder still runs every 30 min
+(`SYNC_INTERVAL`).
 
 ## Install (new machine)
 

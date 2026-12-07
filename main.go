@@ -31,6 +31,14 @@ type folder struct {
 	Missing    int64  `json:"missing"`
 	Extra      int64  `json:"extra"`
 	Unmeasured bool   `json:"unmeasured,omitempty"`
+	// Truth the byte totals miss (see syncstate.go). LastSync is the start of
+	// the last successful pass (0 = never stamped); Pending means local files
+	// changed after it; Stale means the sizes were measured before that pass.
+	LastSync    int64 `json:"lastSync"`
+	Pending     bool  `json:"pending"`
+	PendingKnow bool  `json:"pendingKnown"`
+	Measured    int64 `json:"measured"`
+	Stale       bool  `json:"stale"`
 }
 
 type account struct {
@@ -55,6 +63,9 @@ type status struct {
 	MirrorID   string   `json:"mirrorId"`
 	MirrorName string   `json:"mirrorName"`
 	Syncs      int      `json:"syncs"`
+	// Folders with local changes not yet uploaded, and the sync loop state.
+	PendingFolders []string   `json:"pendingFolders"`
+	Loop           *loopState `json:"loop,omitempty"`
 }
 
 func home() string { h, _ := os.UserHomeDir(); return h }
@@ -385,10 +396,23 @@ func buildStatus() status {
 	if raw, err := os.ReadFile(cachePath()); err == nil {
 		// Pointers so a failed measurement (JSON null) is not mistaken for 0
 		// bytes. Pct -1 + Unmeasured tells the UI to show "?" instead of 100%.
-		var m map[string]struct{ Local, Remote *int64 }
-		if json.Unmarshal(raw, &m) == nil {
-			for name, v := range m {
+		var cacheMtime int64
+		if fi, err := os.Stat(cachePath()); err == nil {
+			cacheMtime = fi.ModTime().Unix()
+		}
+		var mm map[string]struct{ Local, Remote, Measured *int64 }
+		if json.Unmarshal(raw, &mm) == nil {
+			for name, v := range mm {
 				f := folder{Name: name}
+				f.LastSync, f.Pending, f.PendingKnow = folderSyncInfo(m.Root, name)
+				f.Measured = cacheMtime
+				if v.Measured != nil {
+					f.Measured = *v.Measured
+				}
+				f.Stale = f.LastSync > 0 && f.Measured > 0 && f.Measured < f.LastSync
+				if f.Pending {
+					st.PendingFolders = append(st.PendingFolders, name)
+				}
 				if v.Local == nil || v.Remote == nil {
 					f.Pct = -1
 					f.Unmeasured = true
@@ -435,6 +459,9 @@ func buildStatus() status {
 			st.Updated = fi.ModTime().Unix()
 		}
 	}
+
+	sort.Strings(st.PendingFolders)
+	st.Loop = readLoopState()
 
 	if pids := rcloneSyncPIDs(m.Root); len(pids) > 0 {
 		st.Running = true
@@ -615,6 +642,7 @@ func main() {
 			return
 		}
 	}
+	startWarmer(15 * time.Second)
 	mux := newMux()
 	addr := "127.0.0.1:8788"
 	if v := os.Getenv("SYNC_DASH_ADDR"); v != "" {
