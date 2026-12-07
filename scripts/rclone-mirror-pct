@@ -2,6 +2,9 @@
 # rclone mirror widget: mirrored % per folder (filtered local vs remote).
 # Usage: rclone-mirror-pct            -> Waybar JSON (cache; async refresh when stale)
 #        rclone-mirror-pct --refresh  -> recompute now (blocking)
+#        rclone-mirror-pct --refresh-folder A [B..] -> re-measure only those
+#                                        folders and merge them into the cache
+#                                        (the sync loop calls it after a pass)
 #
 # Env: SYNC_ROOT (required), SYNC_REMOTE_DIR (default gdrive:), SYNC_FILTER (optional),
 #      SYNC_FOLDERS (optional; auto-detected top-level dirs when empty),
@@ -11,6 +14,14 @@
 # (min(remote,local)/local). Bytes that exist only in Drive are reported
 # separately as "extra" and never inflate the %. A failed measurement is
 # stored as null and shown as "?", never silently as 0 / 100%.
+#
+# 2026-12-06: the REMOTE side is measured with the same filter as the local
+# side. `rclone sync` never deletes excluded files, so files a newer filter
+# excludes (e.g. clientes/**/.wrangler, kept in Drive by owner decision) used
+# to show up forever as "extra in Drive" and pinned clientes at 82% while
+# `rclone check` reported 0 differences. Each folder also records when it was
+# measured ("measured", epoch) so the panel can flag numbers older than the
+# folder's last sync pass.
 set -u
 # Config file (written by the panel) wins over env: use the active mirror.
 CFG=${SYNC_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rclone-mirror-dashboard/config.json}
@@ -68,6 +79,18 @@ except Exception:
   fi
 }
 
+# One folder as a JSON fragment: "name": {"local": N, "remote": N, "measured": T}
+measure_folder() {
+  local d=$1 loc rem
+  local filt=()
+  [ -n "$FILTER" ] && [ -f "$FILTER" ] && filt=(--filter-from "$FILTER")
+  loc=$(measure "$BASE/$d" "${filt[@]}")
+  # --fast-list: one recursive listing instead of one call per directory
+  # (without it a filtered measurement of apps/ took over 10 minutes).
+  rem=$(measure "${REMOTE%/}/$d" "${filt[@]}" --fast-list)
+  printf '"%s": {"local": %s, "remote": %s, "measured": %s}' "$d" "$loc" "$rem" "$(date +%s)"
+}
+
 refresh() {
   exec 9>"$LOCK"
   flock -n 9 || exit 0
@@ -76,19 +99,75 @@ refresh() {
     echo "{"
     first=1
     for d in "${FOLDERS[@]}"; do
-      loc_args=("$BASE/$d")
-      [ -n "$FILTER" ] && [ -f "$FILTER" ] && loc_args+=(--filter-from "$FILTER")
-      loc=$(measure "${loc_args[@]}")
-      rem=$(measure "${REMOTE%/}/$d")
       [ $first -eq 0 ] && echo ","
       first=0
-      printf '  "%s": {"local": %s, "remote": %s}' "$d" "$loc" "$rem"
+      printf '  %s' "$(measure_folder "$d")"
     done
     echo "}"
   } > "$tmp"
   mv "$tmp" "$CACHE"
 }
 
+# Re-measure some folders and merge them into the existing cache.
+# The sync loop calls this after every pass, so requests are queued: each call
+# appends its folders to QUEUE and only one waiter drains it (otherwise one
+# blocked process per pass piled up behind a slow full refresh).
+QUEUE=${SYNC_QUEUE:-$CACHE.queue}
+
+merge_cache() {
+  python3 - "$CACHE" "$1" <<'PYM'
+import json, os, sys, tempfile
+path, frag = sys.argv[1], json.loads(sys.argv[2])
+try:
+    data = json.load(open(path))
+except Exception:
+    data = {}
+data.update(frag)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".")
+with os.fdopen(fd, "w") as f:
+    json.dump(data, f, indent=1)
+os.replace(tmp, path)
+PYM
+}
+
+# Atomically take (and clear) the queued folder names, de-duplicated.
+take_queue() {
+  (
+    flock 7
+    [ -s "$QUEUE" ] && sort -u "$QUEUE"
+    : > "$QUEUE"
+  ) 7>>"$QUEUE.lock"
+}
+
+refresh_folders() {
+  local d
+  ( flock 7; for d in "$@"; do printf '%s\n' "$d"; done >> "$QUEUE" ) 7>>"$QUEUE.lock"
+  exec 8>>"$QUEUE.wait"
+  flock -n 8 || exit 0          # someone is already waiting: it will take ours
+  while :; do
+    exec 9>"$LOCK"
+    flock -w 1800 9 || exit 0
+    local todo=() frag="{" first=1
+    mapfile -t todo < <(take_queue)
+    if [ ${#todo[@]} -eq 0 ]; then
+      flock -u 9
+      flock -u 8
+      # A request may have landed between the empty read and the unlock.
+      [ -s "$QUEUE" ] && flock -n 8 && continue
+      exit 0
+    fi
+    for d in "${todo[@]}"; do
+      [ $first -eq 0 ] && frag+=","
+      first=0
+      frag+=$(measure_folder "$d")
+    done
+    frag+="}"
+    merge_cache "$frag"
+    flock -u 9
+  done
+}
+
+if [ "${1:-}" = "--refresh-folder" ]; then shift; refresh_folders "$@"; exit 0; fi
 if [ "${1:-}" = "--refresh" ]; then refresh; exit 0; fi
 
 if [ ! -f "$CACHE" ] || [ $(( $(date +%s) - $(stat -c %Y "$CACHE") )) -gt $TTL ]; then
