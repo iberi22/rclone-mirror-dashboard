@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -78,7 +79,7 @@ func TestStatusMissingCache(t *testing.T) {
 func TestTrimLog(t *testing.T) {
 	cases := map[string]string{
 		"2026/12/05 01:09:18 INFO  : docs/a.md: Copied (new)": "01:09:18 docs/a.md: Copied (new)",
-		"2026/12/05 01:09:18 ERROR : docs/b.md: failed":        "01:09:18 ! docs/b.md: failed",
+		"2026/12/05 01:09:18 ERROR : docs/b.md: failed":       "01:09:18 ! docs/b.md: failed",
 		"short": "short",
 	}
 	for in, want := range cases {
@@ -131,7 +132,12 @@ func TestMCPProtocol(t *testing.T) {
 	srv := httptest.NewServer(newMux())
 	defer srv.Close()
 	t.Setenv("SYNC_DASH_URL", srv.URL)
-	t.Setenv("SYNC_PCT_BIN", "/bin/true")
+	// /bin/true no existe en el sandbox de Nix: se resuelve `true` desde PATH.
+	trueBin, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no `true` binary in PATH")
+	}
+	t.Setenv("SYNC_PCT_BIN", trueBin)
 
 	pr, pw := io.Pipe()
 	outR, outW := io.Pipe()
