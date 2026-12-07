@@ -208,3 +208,23 @@ func TestCLIFormatting(t *testing.T) {
 	// cliStatus/cliFolders print to stdout; only verify they do not panic on
 	// a healthy API (covered by TestHandlers). Placeholder for future flags.
 }
+
+func TestCountErrorResetsOnRetrySuccess(t *testing.T) {
+	lines := []string{
+		"2026/12/06 20:58:29 ERROR : x.html: corrupted on transfer: md5 hashes differ",
+		"2026/12/06 20:58:30 ERROR : Google drive root 'SWAL/tree/docs': not deleting files as there were IO errors",
+		"2026/12/06 20:58:31 ERROR : Attempt 1/5 failed with 1 errors and: corrupted on transfer",
+		"2026/12/06 20:59:15 ERROR : Attempt 2/5 succeeded",
+		"2026/12/06 21:01:19 INFO  : There was nothing to transfer",
+	}
+	n := 0
+	for _, l := range lines {
+		n = countError(n, l)
+	}
+	if n != 0 {
+		t.Fatalf("errores recuperados contados: %d", n)
+	}
+	if countError(0, "2026/12/06 21:00:00 ERROR : a.md: failed") != 1 {
+		t.Fatal("error real no contado")
+	}
+}

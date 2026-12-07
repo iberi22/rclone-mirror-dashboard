@@ -423,9 +423,7 @@ func buildStatus() status {
 			if l == "" {
 				continue
 			}
-			if strings.Contains(l, "ERROR") {
-				st.Errors++
-			}
+			st.Errors = countError(st.Errors, l)
 			tail = append(tail, trimLog(l))
 		}
 		if len(tail) > 40 {
@@ -436,6 +434,19 @@ func buildStatus() status {
 
 	st.Account = driveAccount(m.RemoteName)
 	return st
+}
+
+// countError lleva la cuenta de errores NO recuperados. rclone reintenta la
+// pasada entera y anuncia el exito como "ERROR : Attempt 2/5 succeeded": ese
+// aviso no es un fallo y anula los errores de los intentos previos.
+func countError(n int, l string) int {
+	if !strings.Contains(l, "ERROR") {
+		return n
+	}
+	if strings.Contains(l, "Attempt ") && strings.HasSuffix(l, " succeeded") {
+		return 0
+	}
+	return n + 1
 }
 
 func trimLog(l string) string {
