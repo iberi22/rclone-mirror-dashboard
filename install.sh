@@ -34,9 +34,35 @@ install -m 755 rclone-mirror-dashboard "$BIN"
 install -m 755 scripts/rclone-mirror-pct "$HOME/.local/bin/rclone-mirror-pct"
 
 echo "==> launchers"
+# rclone-mirror-windows prints the panel's window addresses. A window is the
+# panel only if it is a Chrome app window for 127.0.0.1 whose process runs
+# with the panel's own profile: never match by title (other windows mention
+# "rclone" too and would get closed).
+cat > "$HOME/.local/bin/rclone-mirror-windows" <<'EOF'
+#!/usr/bin/env bash
+hyprctl clients -j 2>/dev/null | python3 -c '
+import json, sys
+try:
+    for c in json.load(sys.stdin):
+        cls = ((c.get("class") or "") + " " + (c.get("initialClass") or "")).lower()
+        if "chrome-127.0.0.1" not in cls:
+            continue
+        try:
+            cmd = open("/proc/%d/cmdline" % c["pid"], "rb").read().decode(errors="replace")
+        except Exception:
+            continue
+        if "rclone-mirror-chrome" in cmd:
+            print(c["address"])
+except Exception:
+    pass'
+EOF
 cat > "$HOME/.local/bin/rclone-mirror-open" <<EOF
 #!/usr/bin/env bash
-rm -f "$HOME/.cache/rclone-mirror-chrome/Singleton"* 2>/dev/null
+# Never stack a second panel: if one is already open, do nothing.
+if [ -n "\$("\$HOME/.local/bin/rclone-mirror-windows")" ]; then
+  exit 0
+fi
+rm -f "\$HOME/.cache/rclone-mirror-chrome/Singleton"* 2>/dev/null
 exec "$CHROME" \\
   --user-data-dir="\$HOME/.cache/rclone-mirror-chrome" \\
   --app="http://127.0.0.1:$PORT" \\
@@ -49,22 +75,18 @@ exec "$CHROME" \\
 EOF
 cat > "$HOME/.local/bin/rclone-mirror-toggle" <<'EOF'
 #!/usr/bin/env bash
+# Waybar click: close the panel if it is open, otherwise open it.
 set -u
-ADDR=$(hyprctl clients -j 2>/dev/null | python3 -c '
-import json, sys
-try:
-    for c in json.load(sys.stdin):
-        if "rclone" in c.get("title", "").lower():
-            print(c["address"]); break
-except Exception:
-    pass')
-if [ -n "${ADDR:-}" ]; then
-  hyprctl dispatch focuswindow "address:$ADDR" >/dev/null
-else
-  exec "$HOME/.local/bin/rclone-mirror-open"
+mapfile -t ADDRS < <("$HOME/.local/bin/rclone-mirror-windows")
+if [ "${#ADDRS[@]}" -gt 0 ]; then
+  for a in "${ADDRS[@]}"; do
+    hyprctl dispatch closewindow "address:$a" >/dev/null 2>&1
+  done
+  exit 0
 fi
+exec "$HOME/.local/bin/rclone-mirror-open"
 EOF
-chmod +x "$HOME/.local/bin/rclone-mirror-open" "$HOME/.local/bin/rclone-mirror-toggle"
+chmod +x "$HOME/.local/bin/rclone-mirror-windows" "$HOME/.local/bin/rclone-mirror-open" "$HOME/.local/bin/rclone-mirror-toggle"
 
 echo "==> systemd user service"
 mkdir -p "$(dirname "$UNIT")"

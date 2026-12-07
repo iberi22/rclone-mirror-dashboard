@@ -297,25 +297,57 @@ func driveAccount(remoteName string) account {
 }
 
 // panelWindow returns the address and pid of the floating panel window.
+//
+// It must never match by title alone: any window whose title mentions
+// "rclone" (an editor, a chat thread, a browser tab) would be closed and,
+// if unresponsive, SIGKILLed. A window is the panel only when it is a Chrome
+// app window for 127.0.0.1 AND its process runs with the panel's own
+// --user-data-dir profile.
 func panelWindow() (string, int) {
 	out, err := exec.Command("hyprctl", "clients", "-j").Output()
 	if err != nil {
 		return "", 0
 	}
-	var wins []struct {
-		Address string `json:"address"`
-		Title   string `json:"title"`
-		PID     int    `json:"pid"`
-	}
+	var wins []hyprWindow
 	if json.Unmarshal(out, &wins) != nil {
 		return "", 0
 	}
 	for _, w := range wins {
-		if strings.Contains(strings.ToLower(w.Title), "rclone") {
+		if isPanelWindow(w, procCmdline(w.PID)) {
 			return w.Address, w.PID
 		}
 	}
 	return "", 0
+}
+
+type hyprWindow struct {
+	Address      string `json:"address"`
+	Class        string `json:"class"`
+	InitialClass string `json:"initialClass"`
+	Title        string `json:"title"`
+	PID          int    `json:"pid"`
+}
+
+// panelProfile is the Chrome --user-data-dir the launcher uses for the panel.
+const panelProfile = "rclone-mirror-chrome"
+
+func isPanelWindow(w hyprWindow, cmdline string) bool {
+	class := strings.ToLower(w.Class + " " + w.InitialClass)
+	if !strings.Contains(class, "chrome-127.0.0.1") {
+		return false
+	}
+	return strings.Contains(cmdline, panelProfile)
+}
+
+func procCmdline(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return ""
+	}
+	return strings.ReplaceAll(string(b), "\x00", " ")
 }
 
 // closePanel closes the panel, escalating when the renderer is unresponsive.

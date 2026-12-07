@@ -226,6 +226,24 @@ export default function App() {
     }
   }
 
+  // Escape closes the panel. Inside a form field the first Escape only leaves
+  // the field, so an edit in Settings is not lost by accident.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.repeat || e.isComposing) return
+      const el = document.activeElement
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+        el.blur()
+        return
+      }
+      e.preventDefault()
+      fetch('/api/action', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'close' }) })
+        .catch(() => {})
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   const folders = useMemo(() => status?.folders ?? [], [status])
   const done = folders.filter((f) => f.pct >= 99).length
   const worst = useMemo(() => folders.filter((f) => !f.unmeasured).sort((a, b) => a.pct - b.pct)[0], [folders])
@@ -276,7 +294,7 @@ export default function App() {
               className="rounded-lg border border-[var(--color-border)] bg-[var(--color-card)] px-2 py-1 text-[10px] font-medium hover:bg-[var(--color-muted)]">
               {status?.running ? (status.paused ? 'Resume' : 'Pause') : 'Sync'}
             </button>
-            <button onClick={() => act('close')} title="Close panel (reopen from the bar)"
+            <button onClick={() => act('close')} title="Close panel (Esc) — reopen from the bar"
               className="grid h-7 w-7 place-items-center rounded-lg border border-[var(--color-border)] bg-[var(--color-card)] text-[13px] leading-none hover:bg-[var(--color-muted)]">
               ×
             </button>

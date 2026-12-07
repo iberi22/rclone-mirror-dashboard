@@ -228,3 +228,23 @@ func TestCountErrorResetsOnRetrySuccess(t *testing.T) {
 		t.Fatal("error real no contado")
 	}
 }
+
+func TestIsPanelWindowIgnoresOtherRcloneTitles(t *testing.T) {
+	panel := hyprWindow{Class: "chrome-127.0.0.1__-Default", Title: "rclone · mirror"}
+	if !isPanelWindow(panel, "chrome --user-data-dir=/home/u/.cache/rclone-mirror-chrome --app=http://127.0.0.1:8788") {
+		t.Fatal("panel window not detected")
+	}
+	others := []struct {
+		w   hyprWindow
+		cmd string
+	}{
+		{hyprWindow{Class: "com.t3tools.T3Code", Title: "my-project / Check rclone sync"}, "/opt/t3code"},
+		{hyprWindow{Class: "google-chrome", Title: "rclone docs - Google Chrome"}, "chrome --user-data-dir=/home/u/.config/google-chrome"},
+		{hyprWindow{Class: "chrome-127.0.0.1__-Default", Title: "rclone other app"}, "chrome --app=http://127.0.0.1:3000"},
+	}
+	for _, o := range others {
+		if isPanelWindow(o.w, o.cmd) {
+			t.Fatalf("wrongly matched %q", o.w.Title)
+		}
+	}
+}
